@@ -9,7 +9,7 @@ import { useBranch } from '../context/BranchContext.jsx';
 import { loadAllLocalResponses, loadForms } from '../data/formStore.js';
 import { services as defaultServiceNames } from '../data/appConfig.js';
 import { loadServiceCatalog, serviceNames } from '../data/serviceCatalog.js';
-import { appointmentVisitId } from '../data/appointmentJourney.js';
+import { appointmentVisitId, removeAppointmentFromJourneys } from '../data/appointmentJourney.js';
 import momsPathshalaLogo from '../assets/print/moms-pathshala.jpg';
 import shreeAyurvedLogo from '../assets/print/shree-ayurved.png';
 
@@ -17,6 +17,31 @@ import shreeAyurvedLogo from '../assets/print/shree-ayurved.png';
 const journeyPrintBrandStyles = `.journey-print-brands{display:flex;align-items:center;justify-content:space-between;gap:24px;margin-bottom:16px;break-inside:avoid}.journey-print-brands img{display:block}.journey-print-brands .moms-logo{width:240px;height:90px;object-fit:cover;object-position:center}.journey-print-brands .shree-logo{width:82px;height:94px;object-fit:contain}`;
 const journeyPrintBrandsHtml = () => `<div class="journey-print-brands"><img class="moms-logo" src="${new URL(momsPathshalaLogo, window.location.href).href}" alt="Mom's Pathshala"><img class="shree-logo" src="${new URL(shreeAyurvedLogo, window.location.href).href}" alt="Shree Ayurved"></div>`;
 
+
+function useUndoableState(initialValue) {
+  const [history, setHistory] = useState(() => ({
+    past: [],
+    present: typeof initialValue === 'function' ? initialValue() : initialValue,
+    future: [],
+  }));
+  const setValue = (change) => setHistory((current) => {
+    const next = typeof change === 'function' ? change(current.present) : change;
+    if (JSON.stringify(next) === JSON.stringify(current.present)) return current;
+    return { past: [...current.past, current.present].slice(-100), present: next, future: [] };
+  });
+  const reset = (value) => setHistory({ past: [], present: value, future: [] });
+  const undo = () => setHistory((current) => current.past.length ? {
+    past: current.past.slice(0, -1),
+    present: current.past.at(-1),
+    future: [current.present, ...current.future],
+  } : current);
+  const redo = () => setHistory((current) => current.future.length ? {
+    past: [...current.past, current.present].slice(-100),
+    present: current.future[0],
+    future: current.future.slice(1),
+  } : current);
+  return [history.present, setValue, { reset, undo, redo, canUndo: history.past.length > 0, canRedo: history.future.length > 0 }];
+}
 
 function loadValue(key, fallback) {
   try {
@@ -964,9 +989,12 @@ export function ClientJourneyPage() {
   const [consultationOpen, setConsultationOpen] = useState(false);
   const [consultationSaveError, setConsultationSaveError] = useState('');
   const [consultation, setConsultation] = useState({ complaint: '', diagnosis: '', investigation: '', notes: '', doctorNotes: '', vitals: '' });
-  const [consultationSections, setConsultationSections] = useState(() => [
+  const [consultationSections, setConsultationSections, consultationHistory] = useUndoableState(() => [
     { id: 'c-1', service: defaultService, complaint: '', diagnosis: '', investigation: '', notes: '', doctorNotes: '', vitals: '' }
   ]);
+  useEffect(() => {
+    if (consultationSections[0]) setConsultation(consultationSections[0]);
+  }, [consultationSections]);
   const [sectionDoctorNoteChoices, setSectionDoctorNoteChoices] = useState({});
   const [consultationTemplates, setConsultationTemplates] = useState(() => loadValue(consultationTemplatesKey, []));
   const [consultationTemplateName, setConsultationTemplateName] = useState('');
@@ -1577,6 +1605,45 @@ export function ClientJourneyPage() {
     });
   };
 
+  const deleteJourneyVisit = (visit) => {
+    if (!selectedClient || !visit?.id) return;
+    if (!window.confirm(`Delete the visit dated ${formatResponseDate(visit.visitDate)} for ${selectedClient}? All consultation, treatment, diet and clinical notes in this visit and its linked appointment will be removed. The patient profile and separately saved payment, treatment, diet and submitted form records will be kept. This cannot be undone.`)) return;
+
+    const data = visit.appointmentData;
+    const appointmentRow = data ? [
+      selectedClient, data.mobile ?? '', data.date ?? visit.visitDate,
+      data.time ?? '', data.type ?? '',
+    ] : null;
+    const nextAppointments = normalizeAppointments(loadValue(appointmentsKey, [])).filter((row) => (
+      appointmentVisitId(row) !== visit.id
+      && (!appointmentRow || appointmentVisitId(row) !== appointmentVisitId(appointmentRow))
+    ));
+    window.localStorage.setItem(appointmentsKey, JSON.stringify(nextAppointments));
+    setAppointments(nextAppointments);
+    setJourneys((current) => {
+      // Also clear any earlier visit's follow-up link to this appointment.
+      const next = appointmentRow ? removeAppointmentFromJourneys(current, appointmentRow) : { ...current };
+      const record = normalizeJourneyRecord(next[selectedClient]);
+      const visits = record.visits.filter((item) => item.id !== visit.id);
+      return {
+        ...next,
+        [selectedClient]: {
+          ...record,
+          visits,
+          activeVisitId: visits.some((item) => item.id === record.activeVisitId)
+            ? record.activeVisitId : visits.at(-1)?.id ?? '',
+        },
+      };
+    });
+    if (activeVisitId === visit.id) {
+      setSelectedVisitId('');
+      setConsultationOpen(false);
+      setStageModal('');
+      setPregnancyHistoryOpen(false);
+    }
+    setClinicalPrintVisitIds((current) => current.filter((id) => id !== visit.id));
+  };
+
   const removeJourneyStage = (id) => {
     const label = STAGES.find(([stage]) => stage === id)?.[1];
     if (!selectedClient || id === 'registration' || !label) return;
@@ -1627,7 +1694,7 @@ export function ClientJourneyPage() {
     setConsultationSaveError('');
     setSectionDoctorNoteChoices({});
     setDoctorNoteChoice('');
-    setConsultationSections(initialSections);
+    consultationHistory.reset(initialSections);
     setConsultation(initialSections[0] || { complaint: '', diagnosis: '', investigation: '', notes: '', doctorNotes: '', vitals: '' });
     setConsultationOpen(true);
   };
@@ -1774,12 +1841,16 @@ export function ClientJourneyPage() {
     if (indexValue === '') return;
     const template = consultationTemplates[Number(indexValue)];
     if (!template) return;
-    updateConsultationSection(sectionIndex, 'complaint', template.complaint ?? '');
-    updateConsultationSection(sectionIndex, 'diagnosis', template.diagnosis ?? '');
-    updateConsultationSection(sectionIndex, 'investigation', template.investigation ?? '');
-    updateConsultationSection(sectionIndex, 'notes', template.notes ?? '');
-    updateConsultationSection(sectionIndex, 'doctorNotes', template.doctorNotes ?? '');
-    if (template.vitals) updateConsultationSection(sectionIndex, 'vitals', template.vitals);
+    // Apply the whole template as one undoable action.
+    setConsultationSections((current) => current.map((section, index) => index === sectionIndex ? {
+      ...section,
+      complaint: template.complaint ?? '',
+      diagnosis: template.diagnosis ?? '',
+      investigation: template.investigation ?? '',
+      notes: template.notes ?? '',
+      doctorNotes: template.doctorNotes ?? '',
+      vitals: template.vitals || section.vitals,
+    } : section));
   };
 
   const applyConsultationTemplate = (indexValue) => {
@@ -2786,8 +2857,8 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                   {filteredTimelineVisits.map(({ visit, service }) => {
                     const isSelected = activeVisitId === visit.id;
                     return (
+                      <div key={visit.id} style={{ display: 'grid', gap: '6px' }}>
                       <button
-                        key={visit.id}
                         className={`journey-visit-chip ${isSelected ? 'active' : ''}`}
                         type="button"
                         role="tab"
@@ -2797,6 +2868,15 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                         <strong>{formatResponseDate(visit.visitDate)}</strong>
                         <span>{service}</span>
                       </button>
+                      <button
+                        className="pill danger"
+                        type="button"
+                        onClick={() => deleteJourneyVisit(visit)}
+                        aria-label={`Delete visit dated ${formatResponseDate(visit.visitDate)} for ${service}`}
+                      >
+                        Delete Visit
+                      </button>
+                      </div>
                     );
                   })}
                   {timelineService && !filteredTimelineVisits.length && <span className="subtle">No visits for this service.</span>}
@@ -3408,7 +3488,29 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
         />
       )}
 
-      {stageModal === 'billing' && <JourneyModal title="Add Payment" client={selectedClient} onClose={() => setStageModal('')} onSave={savePayment} saveDisabled={missingInstallmentDate(paymentForm)} saveLabel="Save Payment"><div className="quick-preset-row">{PAYMENT_AMOUNTS.map((amount) => <button className="pill" type="button" key={amount} onClick={() => setPaymentForm((value) => ({ ...value, amount, paidAmount: value.status === 'Paid' ? amount : value.paidAmount, pendingAmount: calculatePaymentPending(amount, value.status === 'Paid' ? amount : value.paidAmount, value.status) }))}>Rs {amount}</button>)}</div><label className="field-block"><span>Invoice</span><input className="lead-input" value={paymentForm.invoice} readOnly /></label><label className="field-block"><span>Total Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.amount} onChange={(event) => setPaymentForm((value) => ({ ...value, amount: event.target.value, paidAmount: value.status === 'Paid' ? event.target.value : value.paidAmount, pendingAmount: calculatePaymentPending(event.target.value, value.status === 'Paid' ? event.target.value : value.paidAmount, value.status) }))} placeholder="0" /></label><label className="field-block"><span>Paid Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.paidAmount} onChange={(event) => setPaymentForm((value) => ({ ...value, paidAmount: event.target.value, pendingAmount: calculatePaymentPending(value.amount, event.target.value, value.status) }))} placeholder="0" /></label><label className="field-block"><span>Pending Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.pendingAmount} readOnly placeholder="Auto calculated" /></label><label className="field-block"><span>Status</span><select className="lead-input" value={paymentForm.status} onChange={(event) => setPaymentForm((value) => { const paidAmount = event.target.value === 'Paid' ? value.amount : event.target.value === 'Pending' ? '' : value.paidAmount; return { ...value, status: event.target.value, paidAmount, pendingAmount: calculatePaymentPending(value.amount, paidAmount, event.target.value) }; })}><option>Paid</option><option>Partial</option><option>Pending</option></select></label><label className="field-block"><span>Paid On</span><input className="lead-input" type="date" value={paymentForm.paidOn} onChange={(event) => setPaymentForm((value) => ({ ...value, paidOn: event.target.value }))} /></label><label className="field-block"><span>Fee Type</span><select className="lead-input" value={paymentForm.feeType || 'Unclassified'} onChange={e => setPaymentForm(v => ({ ...v, feeType: e.target.value }))}>{['Unclassified', 'Consultation', 'File Charge', 'Medicine', 'Treatment', 'Other'].map(type => <option key={type}>{type}</option>)}</select></label><label className="field-block"><span>Payment Mode</span><select className="lead-input" value={paymentForm.paymentMode || ''} onChange={e => setPaymentForm(v => ({ ...v, paymentMode: e.target.value }))}><option value="">Select mode</option><option>Cash</option><option>GPay</option></select></label><Installments form={paymentForm} setForm={setPaymentForm}/></JourneyModal>}
+      {stageModal === 'billing' && (
+        <JourneyModal title="Add Payment" client={selectedClient} onClose={() => setStageModal('')} onSave={savePayment} saveDisabled={missingInstallmentDate(paymentForm)} saveLabel="Save Payment">
+          <div className="quick-preset-row">
+            {PAYMENT_AMOUNTS.map((amount) => <button className="pill" type="button" key={amount} onClick={() => setPaymentForm((value) => ({ ...value, amount, paidAmount: value.status === 'Paid' ? amount : value.paidAmount, pendingAmount: calculatePaymentPending(amount, value.status === 'Paid' ? amount : value.paidAmount, value.status) }))}>Rs {amount}</button>)}
+          </div>
+          <label className="field-block"><span>Invoice</span><input className="lead-input" value={paymentForm.invoice} readOnly /></label>
+          <label className="field-block"><span>Total Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.amount} onChange={(event) => setPaymentForm((value) => ({ ...value, amount: event.target.value, paidAmount: value.status === 'Paid' ? event.target.value : value.paidAmount, pendingAmount: calculatePaymentPending(event.target.value, value.status === 'Paid' ? event.target.value : value.paidAmount, value.status) }))} placeholder="0" /></label>
+          <label className="field-block"><span>Paid Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.paidAmount} onChange={(event) => setPaymentForm((value) => ({ ...value, paidAmount: event.target.value, pendingAmount: calculatePaymentPending(value.amount, event.target.value, value.status) }))} placeholder="0" /></label>
+          <label className="field-block"><span>Pending Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.pendingAmount} readOnly placeholder="Auto calculated" /></label>
+          <label className="field-block"><span>Status</span><select className="lead-input" value={paymentForm.status} onChange={(event) => setPaymentForm((value) => { const paidAmount = event.target.value === 'Paid' ? value.amount : event.target.value === 'Pending' ? '' : value.paidAmount; return { ...value, status: event.target.value, paidAmount, pendingAmount: calculatePaymentPending(value.amount, paidAmount, event.target.value) }; })}><option>Paid</option><option>Partial</option><option>Pending</option></select></label>
+          <label className="field-block"><span>Paid On</span><input className="lead-input" type="date" value={paymentForm.paidOn} onChange={(event) => setPaymentForm((value) => ({ ...value, paidOn: event.target.value }))} /></label>
+          <label className="field-block">
+            <span>Fee Type</span>
+            <input className="lead-input" list="journey-payment-fee-types" value={paymentForm.feeType ?? 'Unclassified'} onChange={(event) => setPaymentForm((value) => ({ ...value, feeType: event.target.value }))} placeholder="Select or type any fee type" />
+            <datalist id="journey-payment-fee-types">
+              {['Unclassified', 'Consultation', 'File Charge', 'Medicine', 'Treatment', 'Other'].map((type) => <option key={type} value={type} />)}
+            </datalist>
+            <small>Choose a suggestion or type your own fee type.</small>
+          </label>
+          <label className="field-block"><span>Payment Mode</span><select className="lead-input" value={paymentForm.paymentMode || ''} onChange={e => setPaymentForm(v => ({ ...v, paymentMode: e.target.value }))}><option value="">Select mode</option><option>Cash</option><option>GPay</option></select></label>
+          <Installments form={paymentForm} setForm={setPaymentForm} />
+        </JourneyModal>
+      )}
 
       {stageModal === 'followup' && <JourneyModal title="Schedule Next Follow-up" client={selectedClient} onClose={() => setStageModal('')} onSave={saveFollowup} saveLabel="Save Follow-up"><div className="quick-preset-row"><button className="pill" type="button" onClick={() => setFollowupForm((value) => ({ ...value, date: addDays(7) }))}>After 7 days</button><button className="pill" type="button" onClick={() => setFollowupForm((value) => ({ ...value, date: addDays(15) }))}>After 15 days</button><button className="pill" type="button" onClick={() => setFollowupForm((value) => ({ ...value, date: addDays(30) }))}>After 30 days</button></div><label className="field-block"><span>Follow-up Date</span><input className="lead-input" type="date" value={followupForm.date} onChange={(event) => setFollowupForm((value) => ({ ...value, date: event.target.value }))} /></label><label className="field-block"><span>Follow-up Time</span><input className="lead-input" type="time" value={followupForm.time} onChange={(event) => setFollowupForm((value) => ({ ...value, time: event.target.value }))} /></label><label className="field-block full-field"><span>Follow-up Notes</span><textarea className="lead-input" rows="3" value={followupForm.notes} onChange={(event) => setFollowupForm((value) => ({ ...value, notes: event.target.value }))} placeholder="Reason, instructions, or reminder note..." /></label><label className="field-block"><span>Status</span><select className="lead-input" value={followupForm.status} onChange={(event) => setFollowupForm((value) => ({ ...value, status: event.target.value }))}><option>Confirmed</option><option>Pending</option></select></label></JourneyModal>}
 
@@ -3426,6 +3528,19 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
             </div>
             <div className="modal-body detail-grid">
               {consultationSaveError && <div className="action-note full-field" role="alert">{consultationSaveError}</div>}
+              <div className="quick-preset-row full-field" role="group" aria-label="Consultation edit history">
+                <button className="pill" type="button" disabled={!consultationHistory.canUndo} onClick={() => {
+                  consultationHistory.undo();
+                  setSelectedConsultationTemplate('');
+                  setSectionDoctorNoteChoices({});
+                }}>↶ Undo</button>
+                <button className="pill" type="button" disabled={!consultationHistory.canRedo} onClick={() => {
+                  consultationHistory.redo();
+                  setSelectedConsultationTemplate('');
+                  setSectionDoctorNoteChoices({});
+                }}>↷ Redo</button>
+                <span>Restore previous edits, presets or templates.</span>
+              </div>
               <div className="section-adder-row full-field">
                 <button className="add-section-btn" type="button" onClick={addConsultationSection}>
                   + Add Service Section
