@@ -660,6 +660,7 @@ function ImportExportModule({
   const [rowActionRequest, setRowActionRequest] = useState({ index: -1, token: 0 });
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
+  const [paymentFilters, setPaymentFilters] = useState({ search: '', feeType: '', mode: '', status: '', from: '', to: '' });
   const [activeFilter, setActiveFilter] = useState(filterPresets[0]?.column ?? '');
   const bannerFileInputRef = useRef(null);
   const handledAddRecordAction = useRef('');
@@ -708,7 +709,7 @@ function ImportExportModule({
   };
 
   const exportCsv = () => {
-    downloadText(`${filenameBase}.csv`, rowsToCsv(headers, rows.map(rowToCsvValues)), 'text/csv;charset=utf-8');
+    downloadText(`${filenameBase}.csv`, rowsToCsv(headers, (isPaymentsModule ? filteredRows : rows).map(rowToCsvValues)), 'text/csv;charset=utf-8');
     setMessage('CSV export started.');
   };
 
@@ -790,8 +791,18 @@ function ImportExportModule({
   const visibleRows = customRows ?? rows.map((row) => row);
   const selectedCount = selectedRowIndexes.size;
   const filteredRows = visibleRows.filter((row) => {
-    if (!filterText) return true;
     const mapped = rowToValues(row);
+    if (isPaymentsModule) {
+      const f = paymentFilters;
+      const date = String(mapped['Paid On'] || '').slice(0, 10);
+      return (!f.search || [mapped.Client, mapped.Invoice].join(' ').toLowerCase().includes(f.search.trim().toLowerCase()))
+        && (!f.feeType || mapped['Fee Type'] === f.feeType)
+        && (!f.mode || mapped['Payment Mode'] === f.mode)
+        && (!f.status || mapped.Status === f.status)
+        && (!f.from || (date && date >= f.from))
+        && (!f.to || (date && date <= f.to));
+    }
+    if (!filterText) return true;
     if (!activeFilter) {
       return Object.values(mapped).join(' ').toLowerCase().includes(filterText.toLowerCase());
     }
@@ -1021,20 +1032,20 @@ function ImportExportModule({
   const displayStats = isPaymentsModule ? [
     {
       label: 'Total',
-      value: `₹${rows.reduce((sum, row) => sum + parseMoney(rowToValues(row)['Total Amount']), 0).toLocaleString('en-IN')}`,
+      value: `₹${filteredRows.reduce((sum, row) => sum + parseMoney(rowToValues(row)['Total Amount']), 0).toLocaleString('en-IN')}`,
     },
     {
       label: 'Paid',
-      value: `₹${rows.reduce((sum, row) => sum + parseMoney(rowToValues(row)['Paid Amount']), 0).toLocaleString('en-IN')}`,
+      value: `₹${filteredRows.reduce((sum, row) => sum + parseMoney(rowToValues(row)['Paid Amount']), 0).toLocaleString('en-IN')}`,
     },
     {
       label: 'Pending',
-      value: `₹${rows.reduce((sum, row) => {
+      value: `₹${filteredRows.reduce((sum, row) => {
         const values = rowToValues(row);
         return sum + calculatePendingAmount(values['Total Amount'], values['Paid Amount'], values.Status);
       }, 0).toLocaleString('en-IN')}`,
     },
-    { label: 'Invoices', value: rows.length },
+    { label: 'Invoices', value: filteredRows.length },
   ] : stats;
 
   const defaultRowAction = (row, openSignal = 0) => (
@@ -1083,6 +1094,19 @@ function ImportExportModule({
       {extraTopCard}
 
       {typeof renderSummary === 'function' && renderSummary(rows, rowToValues)}
+
+      {isPaymentsModule && (
+        <Card title="Payment Filters" subtitle={`${filteredRows.length} of ${visibleRows.length} payments · Totals and export follow these filters.`} className="compact-action-card">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
+            <label className="field-block"><span>Patient name / Invoice</span><input className="lead-input" value={paymentFilters.search} onChange={e => setPaymentFilters(f => ({ ...f, search: e.target.value }))} placeholder="Search payments..." /></label>
+            {[['feeType', 'Fee Type', fieldOptions['Fee Type'] || []], ['mode', 'Payment Mode', fieldOptions['Payment Mode'] || []], ['status', 'Status', fieldOptions.Status || []]].map(([key, label, options]) => (
+              <label className="field-block" key={key}><span>{label}</span><select className="lead-input" value={paymentFilters[key]} onChange={e => setPaymentFilters(f => ({ ...f, [key]: e.target.value }))}><option value="">All</option>{options.map(option => <option key={option} value={option}>{option}</option>)}</select></label>
+            ))}
+            {[['from', 'Paid From'], ['to', 'Paid To']].map(([key, label]) => <label className="field-block" key={key}><span>{label}</span><input className="lead-input" type="date" value={paymentFilters[key]} onChange={e => setPaymentFilters(f => ({ ...f, [key]: e.target.value }))} /></label>)}
+            <button className="pill" type="button" onClick={() => setPaymentFilters({ search: '', feeType: '', mode: '', status: '', from: '', to: '' })}>Reset Filters</button>
+          </div>
+        </Card>
+      )}
 
       {filterPresets.length > 0 && filterOpen && (
         <Card title="Filters" className="compact-action-card">
