@@ -34,7 +34,7 @@ import { loadAllLocalResponses, loadForms as loadSavedForms } from '../data/form
 import { getAuthSession, hashPassword, STAFF_PERMISSION_OPTIONS, getAllUsers, saveAuthUser, deleteAuthUser } from '../data/auth.js';
 import { loadServiceCatalog, serviceNames } from '../data/serviceCatalog.js';
 import { loadLiveDashboardData } from '../data/liveData.js';
-import { removeAppointmentFromJourneys } from '../data/appointmentJourney.js';
+import { appointmentVisitId, removeAppointmentFromJourneys } from '../data/appointmentJourney.js';
 import {
   AYURVEDIC_GUIDELINES,
   CLINICAL_DIET_PRESETS,
@@ -578,6 +578,62 @@ function nextInvoiceNumber(rows = []) {
   return `INV-${String(highest + 1).padStart(3, '0')}`;
 }
 
+function BirthdayPicker({ value, onChange, onIncompleteChange }) {
+  const parse = (date) => {
+    const text = String(date || '');
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const local = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    return iso ? { year: iso[1], month: String(Number(iso[2])), day: String(Number(iso[3])) }
+      : local ? { year: local[3], month: String(Number(local[2])), day: String(Number(local[1])) }
+        : { year: '', month: '', day: '' };
+  };
+  const [parts, setParts] = useState(() => parse(value));
+  const incomplete = Boolean((parts.day || parts.month || parts.year) && !(parts.day && parts.month && parts.year));
+  useEffect(() => {
+    onIncompleteChange(incomplete);
+    return () => onIncompleteChange(false);
+  }, [incomplete, onIncompleteChange]);
+  const today = new Date();
+  const currentYear = today.getFullYear();
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const maxMonth = Number(parts.year) === currentYear ? today.getMonth() + 1 : 12;
+  const dayLimit = (next) => {
+    const monthDays = next.month ? new Date(Number(next.year) || 2000, Number(next.month), 0).getDate() : 31;
+    return Number(next.year) === currentYear && Number(next.month) === today.getMonth() + 1
+      ? Math.min(monthDays, today.getDate()) : monthDays;
+  };
+  const update = (field, selection) => {
+    const next = { ...parts, [field]: selection };
+    if (Number(next.year) === currentYear && Number(next.month) > today.getMonth() + 1) next.month = '';
+    if (Number(next.day) > dayLimit(next)) next.day = '';
+    setParts(next);
+    onChange(next.year && next.month && next.day
+      ? `${next.year}-${next.month.padStart(2, '0')}-${next.day.padStart(2, '0')}` : '');
+  };
+  return (
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: '0.8fr 1.4fr 1fr', gap: '8px' }}>
+        <select className="lead-input" aria-label="Birthday day" value={parts.day} onChange={(event) => update('day', event.target.value)}>
+          <option value="">Day</option>
+          {Array.from({ length: dayLimit(parts) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+        </select>
+        <select className="lead-input" aria-label="Birthday month" value={parts.month} onChange={(event) => update('month', event.target.value)}>
+          <option value="">Month</option>
+          {months.slice(0, maxMonth).map((month, index) => <option key={month} value={index + 1}>{month}</option>)}
+        </select>
+        <select className="lead-input" aria-label="Birthday year" value={parts.year} onChange={(event) => update('year', event.target.value)}>
+          <option value="">Year</option>
+          {Array.from({ length: currentYear - 1899 }, (_, index) => <option key={currentYear - index} value={currentYear - index}>{currentYear - index}</option>)}
+        </select>
+      </div>
+      <small>{incomplete ? 'Please select all three: day, month and year.' : 'Select day, month and birth year directly.'}</small>
+      {(parts.day || parts.month || parts.year) && (
+        <button className="pill" type="button" onClick={() => { setParts(parse('')); onChange(''); }}>Clear Birthday</button>
+      )}
+    </div>
+  );
+}
+
 function ageFromBirthday(birthday) {
   if (!birthday) return '';
   const rawBirthday = String(birthday).trim();
@@ -638,6 +694,7 @@ function ImportExportModule({
   const legacyStorageKey = `ayurflow:${filenameBase}:rows:v3`;
   const storageKey = branchKey(`${filenameBase}:rows:v3`);
   const paymentsStorageKey = branchKey('ayurflow-payments:rows:v3');
+  const registrationAppointmentsKey = branchKey('Appointments:rows:v3');
   const [rows, setRows] = useState(() => {
     const fallback = isMainBranch ? loadSavedArray(legacyStorageKey, seedRows) : [];
     const parsedRows = loadSavedArray(storageKey, fallback).map((row) => parseRow(row));
@@ -654,6 +711,10 @@ function ImportExportModule({
   const [editRecord, setEditRecord] = useState(() => Object.fromEntries(headers.map((header) => [header, ''])));
   const [draftMatchedIndex, setDraftMatchedIndex] = useState(-1);
   const [draftSaveError, setDraftSaveError] = useState('');
+  const [bookRegistrationAppointment, setBookRegistrationAppointment] = useState(false);
+  const [registrationAppointment, setRegistrationAppointment] = useState({ date: '', time: '', service: '', status: 'Confirmed' });
+  const [draftBirthdayIncomplete, setDraftBirthdayIncomplete] = useState(false);
+  const [editBirthdayIncomplete, setEditBirthdayIncomplete] = useState(false);
   const [editSaveError, setEditSaveError] = useState('');
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [selectedRowIndexes, setSelectedRowIndexes] = useState(() => new Set());
@@ -691,6 +752,14 @@ function ImportExportModule({
     setDraftRecord(Object.fromEntries(headers.map((header) => [header, defaults[header] ?? (header === 'Client' ? (searchParams.get('client') ?? '') : header === 'Mobile' ? (searchParams.get('mobile') ?? '') : '')])));
     setDraftMatchedIndex(-1);
     setDraftSaveError('');
+    setBookRegistrationAppointment(false);
+    const now = new Date();
+    setRegistrationAppointment({
+      date: defaults['Visit Date'] || todayIsoDate(),
+      time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+      service: null,
+      status: 'Confirmed',
+    });
     setAddOpen(true);
     setMessage(`Add ${displayTitle.toLowerCase()} record opened.`);
   };
@@ -843,6 +912,14 @@ function ImportExportModule({
   };
 
   const saveDraftRecord = () => {
+    if (isClientModule && bookRegistrationAppointment && (
+      !String(draftRecord.Client || '').trim()
+      || !registrationAppointment.date || !registrationAppointment.time
+      || !String(registrationAppointment.service ?? draftRecord.Service ?? '').trim()
+    )) {
+      setDraftSaveError('To book an appointment, enter the patient name, appointment date, time and service.');
+      return;
+    }
     const normalized = normalize(draftRecord);
     if (!Object.values(normalized).some(Boolean)) {
       const error = 'Please fill at least one field before saving.';
@@ -854,28 +931,24 @@ function ImportExportModule({
       ? { ...normalized, clientId: nextClientId(rows, rowToValues) }
       : normalized;
     const clientId = clientIdFromRow(recordToSave, rowToValues);
-    if (isClientModule && clientId && draftMatchedIndex !== -1) {
-      setRows((current) => current.map((row, index) => (index === draftMatchedIndex ? recordToSave : row)));
-      setAddOpen(false);
-      setDraftMatchedIndex(-1);
-      setMessage(`${rowToCsvValues(recordToSave)[0] || clientId} updated from patient ID.`);
-      return;
-    }
-    if (isClientModule && clientIdExists(clientId)) {
+    const updatingMatchedPatient = isClientModule && clientId && draftMatchedIndex !== -1;
+    if (isClientModule && !updatingMatchedPatient && clientIdExists(clientId)) {
       const error = 'This Patient ID already exists. Enter the ID to load and edit that patient.';
       setDraftSaveError(error);
       setMessage(error);
       return;
     }
     try {
-      const nextRows = [recordToSave, ...rows];
+      const nextRows = updatingMatchedPatient
+        ? rows.map((row, index) => index === draftMatchedIndex ? recordToSave : row)
+        : [recordToSave, ...rows];
       // Prepare payment data before writing either record so one failed write cannot leave a partial save.
       let nextPayments = null;
       let invoice = '';
       if (isClientModule) {
         const values = rowToValues(recordToSave);
         const fileCharge = parseMoney(values['File Charge']);
-        if (fileCharge) {
+        if (fileCharge && !updatingMatchedPatient) {
           const currentPayments = loadSavedArray(paymentsStorageKey, isMainBranch ? loadSavedArray('ayurflow:ayurflow-payments:rows:v3', []) : []);
           invoice = nextInvoiceNumber(currentPayments);
           const paidOn = normalizeDateInput(values['Visit Date']) || todayIsoDate();
@@ -894,14 +967,46 @@ function ImportExportModule({
           nextPayments = [payment, ...currentPayments];
         }
       }
-      window.localStorage.setItem(storageKey, JSON.stringify(nextRows));
-      if (nextPayments) window.localStorage.setItem(paymentsStorageKey, JSON.stringify(nextPayments));
+      const writes = [[storageKey, JSON.stringify(nextRows)]];
+      if (nextPayments) writes.push([paymentsStorageKey, JSON.stringify(nextPayments)]);
+      if (isClientModule && bookRegistrationAppointment) {
+        const values = rowToValues(recordToSave);
+        const row = [
+          values.Client, values.Mobile || '', registrationAppointment.date,
+          registrationAppointment.time,
+          String(registrationAppointment.service ?? values.Service ?? '').trim(),
+          'Offline', registrationAppointment.status, '',
+        ];
+        const currentAppointments = normalizeAppointmentRows(loadSavedArray(registrationAppointmentsKey, []));
+        const withoutDuplicate = currentAppointments.filter((saved) => {
+          const identity = Array.isArray(saved) ? saved : [
+            saved.client ?? saved.Client ?? saved.name ?? '',
+            saved.mobile ?? saved.Mobile ?? '', saved.date ?? saved.Date ?? '',
+            saved.time ?? saved.Time ?? '', saved.type ?? saved.Type ?? '',
+          ];
+          return appointmentVisitId(identity) !== appointmentVisitId(row);
+        });
+        writes.push([registrationAppointmentsKey, JSON.stringify([row, ...withoutDuplicate])]);
+      }
+      const originals = writes.map(([key]) => [key, window.localStorage.getItem(key)]);
+      try {
+        writes.forEach(([key, value]) => window.localStorage.setItem(key, value));
+      } catch (error) {
+        originals.forEach(([key, value]) => {
+          if (value === null) window.localStorage.removeItem(key);
+          else window.localStorage.setItem(key, value);
+        });
+        throw error;
+      }
       setRows(nextRows);
+      setDraftMatchedIndex(-1);
       setSelectedRowIndexes(new Set());
       setAddOpen(false);
       setDraftSaveError('');
       setDraftRecord(Object.fromEntries(headers.map((header) => [header, ''])));
-      setMessage(invoice
+      setMessage(bookRegistrationAppointment && isClientModule
+        ? `${rowToValues(recordToSave).Client} saved with appointment.${invoice ? ` File charge invoice ${invoice} created.` : ''}`
+        : invoice
         ? `${rowToCsvValues(recordToSave)[0] || title} added. File charge invoice ${invoice} created.`
         : `${rowToCsvValues(recordToSave)[0] || title} added.`);
     } catch (error) {
@@ -1219,6 +1324,8 @@ function ImportExportModule({
                         {(fieldOptions.Service ?? []).map((option) => <option key={option} value={option} />)}
                       </datalist>
                     </>
+                  ) : isClientModule && header === 'Birthday' ? (
+                    <BirthdayPicker value={draftRecord[header]} onIncompleteChange={setDraftBirthdayIncomplete} onChange={(value) => updateRecordField(setDraftRecord, header, value)} />
                   ) : Object.prototype.hasOwnProperty.call(fieldOptions, header) ? (
                     <select
                       className="lead-input"
@@ -1248,11 +1355,28 @@ function ImportExportModule({
                 </label>
               ))}
             {isPaymentsModule && <Installments form={draftRecord} setForm={setDraftRecord}/>}
+            {isClientModule && (
+              <div className="full-field">
+                <label style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <input type="checkbox" checked={bookRegistrationAppointment} onChange={(event) => { setBookRegistrationAppointment(event.target.checked); setDraftSaveError(''); }} />
+                  <strong>Book an appointment with registration (Optional)</strong>
+                </label>
+                {bookRegistrationAppointment && (
+                  <div className="detail-grid" style={{ marginTop: '16px' }}>
+                    <p className="full-field subtle">Patient name and mobile are filled automatically. The appointment will also appear in Patient Journey.</p>
+                    <label className="field-block"><span>Appointment Date</span><input className="lead-input" type="date" value={registrationAppointment.date} onChange={(event) => setRegistrationAppointment((current) => ({ ...current, date: event.target.value }))} /></label>
+                    <label className="field-block"><span>Appointment Time</span><input className="lead-input" type="time" value={registrationAppointment.time} onChange={(event) => setRegistrationAppointment((current) => ({ ...current, time: event.target.value }))} /></label>
+                    <label className="field-block"><span>Appointment Service</span><input className="lead-input" list="registration-appointment-services" value={registrationAppointment.service ?? draftRecord.Service ?? ''} onChange={(event) => setRegistrationAppointment((current) => ({ ...current, service: event.target.value }))} placeholder="Select or type service" /><datalist id="registration-appointment-services">{(fieldOptions.Service || []).map((service) => <option key={service} value={service} />)}</datalist></label>
+                    <label className="field-block"><span>Appointment Status</span><select className="lead-input" value={registrationAppointment.status} onChange={(event) => setRegistrationAppointment((current) => ({ ...current, status: event.target.value }))}><option>Confirmed</option><option>Pending</option><option>Checked-in</option></select></label>
+                  </div>
+                )}
+              </div>
+            )}
             </div>
             {draftSaveError && <p className="field-error form-submit-error patient-save-error" role="alert" aria-live="assertive">{draftSaveError}</p>}
             <div className="modal-actions">
               <button className="pill" type="button" onClick={dismissAddRecord}>Cancel</button>
-              <button className="pill" type="button" disabled={missingInstallmentDate(draftRecord)} onClick={saveDraftRecord}>Save <ChevronRight /></button>
+              <button className="pill" type="button" disabled={draftBirthdayIncomplete || missingInstallmentDate(draftRecord)} onClick={saveDraftRecord}>{isClientModule && bookRegistrationAppointment ? 'Save Patient & Appointment' : 'Save'} <ChevronRight /></button>
             </div>
           </div>
         </div>
@@ -1286,6 +1410,8 @@ function ImportExportModule({
                         {(fieldOptions.Service ?? []).map((option) => <option key={option} value={option} />)}
                       </datalist>
                     </>
+                  ) : isClientModule && header === 'Birthday' ? (
+                    <BirthdayPicker value={editRecord[header]} onIncompleteChange={setEditBirthdayIncomplete} onChange={(value) => { setEditSaveError(''); updateRecordField(setEditRecord, header, value); }} />
                   ) : Object.prototype.hasOwnProperty.call(fieldOptions, header) ? (
                     <select
                       className="lead-input"
@@ -1319,7 +1445,7 @@ function ImportExportModule({
             {editSaveError && <p className="field-error form-submit-error patient-save-error" role="alert" aria-live="assertive">{editSaveError}</p>}
             <div className="modal-actions">
               <button className="pill" type="button" onClick={() => setEditOpen(false)}>Cancel</button>
-              <button className="pill" type="button" disabled={missingInstallmentDate(editRecord)} onClick={saveEditRecord}>Save Changes <ChevronRight /></button>
+              <button className="pill" type="button" disabled={editBirthdayIncomplete || missingInstallmentDate(editRecord)} onClick={saveEditRecord}>Save Changes <ChevronRight /></button>
             </div>
           </div>
         </div>
