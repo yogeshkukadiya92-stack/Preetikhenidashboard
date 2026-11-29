@@ -2853,29 +2853,32 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                     <button className="pill" type="button" onClick={() => setTimelineService('')}>All Services</button>
                   )}
                 </div>
-                <div className="visit-selector-chips" role="tablist" aria-label="Visit timeline">
+                <div className="visit-selector-chips" role="group" aria-label="Visit timeline">
                   {filteredTimelineVisits.map(({ visit, service }) => {
                     const isSelected = activeVisitId === visit.id;
                     return (
-                      <div key={visit.id} style={{ display: 'grid', gap: '6px' }}>
-                      <button
-                        className={`journey-visit-chip ${isSelected ? 'active' : ''}`}
-                        type="button"
-                        role="tab"
-                        aria-selected={isSelected}
-                        onClick={() => setSelectedVisitId(visit.id)}
-                      >
-                        <strong>{formatResponseDate(visit.visitDate)}</strong>
-                        <span>{service}</span>
-                      </button>
-                      <button
-                        className="pill danger"
-                        type="button"
-                        onClick={() => deleteJourneyVisit(visit)}
-                        aria-label={`Delete visit dated ${formatResponseDate(visit.visitDate)} for ${service}`}
-                      >
-                        Delete Visit
-                      </button>
+                      <div key={visit.id} className={`journey-visit-item ${isSelected ? 'active' : ''}`}>
+                        <button
+                          className={`journey-visit-chip ${isSelected ? 'active' : ''}`}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedVisitId(visit.id)}
+                        >
+                          <strong>{formatResponseDate(visit.visitDate)}</strong>
+                          <span title={service}>{service}</span>
+                        </button>
+                        <button
+                          className="journey-visit-delete"
+                          type="button"
+                          onClick={() => deleteJourneyVisit(visit)}
+                          title="Delete visit"
+                          aria-label={`Delete visit dated ${formatResponseDate(visit.visitDate)} for ${service}`}
+                        >
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6" />
+                          </svg>
+                          <span>Delete</span>
+                        </button>
                       </div>
                     );
                   })}
