@@ -1577,10 +1577,46 @@ export function ClientJourneyPage() {
     });
   };
 
+  const removeJourneyStage = (id) => {
+    const label = STAGES.find(([stage]) => stage === id)?.[1];
+    if (!selectedClient || id === 'registration' || !label) return;
+    const linkedRecordNotice = id === 'appointment' || id === 'followup'
+      ? ' The linked appointment will also be removed.'
+      : ' Separate payment, treatment, diet and submitted form records will be kept.';
+    if (!window.confirm(`Remove ${label} from ${selectedClient}'s selected visit?${linkedRecordNotice} This cannot be undone.`)) return;
+
+    const fields = {
+      appointment: ['appointmentData', 'appointmentAt'],
+      consultation: ['consultationData', 'consultationAt', 'consultationCarriedForwardFrom'],
+      treatment: ['treatmentData', 'treatmentAt'],
+      diet: ['dietPlanData', 'dietAt'],
+      billing: ['paymentData', 'paidAt'],
+      followup: ['followupData', 'followupAt'],
+      forms: ['requiredForm', 'formsCompletedAt', 'formAutoMatched', 'matchedResponses'],
+    };
+    if (id === 'appointment' || id === 'followup') {
+      const data = id === 'appointment' ? journey.appointmentData : journey.followupData;
+      if (data) {
+        const nextAppointments = normalizeAppointments(loadValue(appointmentsKey, [])).filter((row) => !(
+          normalizePersonName(row[0]) === selectedPatientKey
+          && row[2] === data.date && row[3] === data.time
+          && row[4] === (id === 'followup' ? 'Follow-up' : data.type)
+        ));
+        window.localStorage.setItem(appointmentsKey, JSON.stringify(nextAppointments));
+        setAppointments(nextAppointments);
+      }
+    }
+    updateJourney({
+      [id]: false,
+      ...Object.fromEntries(fields[id].map((field) => [field, null])),
+      ...(id === 'forms' ? { formAutoMatchDismissed: true } : {}),
+    });
+  };
+
   useEffect(() => {
-    if (!selectedClient || !activeVisitId || journey.forms || !hasCurrentVisitFormResponse) return;
+    if (!selectedClient || !activeVisitId || journey.forms || journey.formAutoMatchDismissed || !hasCurrentVisitFormResponse) return;
     updateJourney({ forms: true, requiredForm, formsCompletedAt: new Date().toISOString(), formAutoMatched: true });
-  }, [selectedClient, activeVisitId, journey.forms, hasCurrentVisitFormResponse, requiredForm]);
+  }, [selectedClient, activeVisitId, journey.forms, journey.formAutoMatchDismissed, hasCurrentVisitFormResponse, requiredForm]);
 
   const openConsultation = () => {
     const savedConsultation = journey.consultationData ?? previousConsultationVisit?.consultationData;
@@ -1648,6 +1684,24 @@ export function ClientJourneyPage() {
     };
     updateJourney({ pregnancyHistory: [entry, ...(journey.pregnancyHistory ?? [])] });
     setPregnancyHistoryOpen(false);
+  };
+
+  const removePregnancyHistory = (entry) => {
+    if (!window.confirm(`Remove this clinical note for ${selectedClient}? This cannot be undone.`)) return;
+    setJourneys((current) => {
+      const record = normalizeJourneyRecord(current[selectedClient]);
+      return {
+        ...current,
+        [selectedClient]: {
+          ...record,
+          visits: record.visits.map((visit) => visit.id === entry.visitId ? {
+            ...visit,
+            pregnancyHistory: (visit.pregnancyHistory ?? []).filter((note) => note.id !== entry.id),
+            updatedAt: new Date().toISOString(),
+          } : visit),
+        },
+      };
+    });
   };
 
   const saveConsultation = () => {
@@ -2242,7 +2296,7 @@ export function ClientJourneyPage() {
 
   const saveRequiredForm = () => {
     if (!hasRequiredFormResponse && !matchedFormResponses.length) return;
-    updateJourney({ forms: true, requiredForm, formsCompletedAt: new Date().toISOString(), matchedResponses: matchedFormResponses.length });
+    updateJourney({ forms: true, requiredForm, formsCompletedAt: new Date().toISOString(), matchedResponses: matchedFormResponses.length, formAutoMatchDismissed: false });
     setStageModal('');
   };
 
@@ -2823,6 +2877,11 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                             >
                               {info.buttonText}
                             </button>
+                            {id !== 'registration' && (info.complete || (id === 'diet' && journey.dietPlanData)) && (
+                              <button className="pill danger" type="button" onClick={() => removeJourneyStage(id)} aria-label={`Remove ${info.title}`}>
+                                Remove
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -2900,6 +2959,9 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                             <div className="pregnancy-history-date">
                               <strong>{formatResponseDate(entry.date || entry.visitDate)}</strong>
                               <span>{entry.pregnancyStage || 'Stage not specified'}</span>
+                              <button className="pill danger" type="button" onClick={() => removePregnancyHistory(entry)} aria-label={`Remove clinical note dated ${entry.date || entry.visitDate}`}>
+                                Remove
+                              </button>
                             </div>
                             <div className="pregnancy-history-content">
                               {entry.gynecName && <p><b>Gynec:</b> {entry.gynecName}</p>}
