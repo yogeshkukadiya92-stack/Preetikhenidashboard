@@ -2003,34 +2003,35 @@ textarea:focus-visible,
   display: grid;
   place-items: center;
   z-index: 100;
-  padding: 20px;
+  padding: 16px;
   animation: modalBackdropFade 200ms ease;
 }
 .modal-shell {
-  width: min(880px, 100%);
-  max-height: min(90vh, 920px);
+  width: min(1000px, 100%);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   overflow-y: auto;
   background: #ffffff;
   border-radius: var(--radius-xl);
   border: 1px solid rgba(19, 143, 134, 0.22);
   box-shadow: var(--shadow-modal), 0 0 0 1px rgba(255, 255, 255, 0.8) inset;
-  padding: 24px 26px;
+  padding: 16px 18px;
   animation: modalScaleIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .modal-small {
-  width: min(680px, 100%);
+  width: min(800px, 100%);
 }
 .modal-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 14px;
-  padding-bottom: 14px;
+  padding-bottom: 10px;
   border-bottom: 1px solid rgba(19, 143, 134, 0.12);
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
 .modal-head h2 {
-  font-size: 1.32rem;
+  font-size: 1.18rem;
   font-weight: 800;
   color: var(--text-heading);
   letter-spacing: -0.025em;
@@ -2044,8 +2045,88 @@ textarea:focus-visible,
 .modal-body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  margin-bottom: 14px;
+  gap: 10px 14px;
+  align-content: start;
+  margin-bottom: 10px;
+}
+
+.modal-shell > .modal-body {
+  gap: 10px 14px;
+}
+
+.modal-shell > .modal-body:where(.detail-grid) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Compact shared dialog controls without changing forms on the page itself. */
+.modal-shell .field-block {
+  min-width: 0;
+  gap: 4px;
+}
+
+.modal-shell .lead-input {
+  min-height: 38px;
+  padding: 7px 10px;
+  font-size: 0.86rem;
+}
+
+.modal-shell textarea.lead-input {
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.modal-shell .pill,
+.care-modal .pill {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+.modal-head .icon-btn {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  flex-shrink: 0;
+}
+
+.modal-shell .quick-preset-row {
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+.modal-shell .section-adder-row {
+  margin: 0;
+}
+
+.modal-shell .service-section-box {
+  padding: 12px;
+  margin-bottom: 0;
+}
+
+.modal-shell .service-section-header {
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+}
+
+.modal-shell .service-section-box > .detail-grid {
+  display: grid;
+  gap: 10px 14px;
+}
+
+.modal-shell .consultation-template-tools,
+.modal-shell .symptom-builder {
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+@media (min-width: 1000px) {
+  .modal-shell:is([aria-label="Add Patients"], [aria-label="Edit Patients"]) {
+    width: min(1120px, 100%);
+  }
+
+  .modal-shell:is([aria-label="Add Patients"], [aria-label="Edit Patients"]) > .modal-body {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .detail-grid {
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -2133,16 +2214,16 @@ textarea:focus-visible,
   border-color: transparent;
   box-shadow: 0 4px 12px rgba(15, 117, 103, 0.25);
 }
-.modal-table { border: 1px solid rgba(19, 143, 134, 0.14); border-radius: var(--radius-lg); padding: 14px 16px; background: #fff; }
+.modal-table { border: 1px solid rgba(19, 143, 134, 0.14); border-radius: var(--radius-lg); padding: 10px 12px; background: #fff; }
 .modal-actions {
   position: sticky;
-  bottom: -26px;
+  bottom: -16px;
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 18px;
-  padding: 14px 0 0;
-  background: linear-gradient(180deg, rgba(255,255,255,0.75) 0%, #ffffff 40%);
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 0;
+  background: #ffffff;
   border-top: 1px solid rgba(19, 143, 134, 0.12);
 }
 
@@ -2725,7 +2806,7 @@ textarea:focus-visible,
 .attendance-builder-tabs {
   display: flex;
   gap: 8px;
-  padding: 6px 20px 14px;
+  padding: 4px 12px 8px;
   border-bottom: 1px solid var(--border);
   background: #fbfdfc;
   overflow-x: auto;
@@ -4961,7 +5042,166 @@ textarea:focus-visible,
 }
 
 .consultation-modal {
-  width: min(880px, calc(100vw - 28px));
+  width: min(1480px, 100%);
+  height: calc(100vh - 40px);
+  height: calc(100dvh - 40px);
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 16px 20px;
+}
+
+.consultation-modal > .modal-head {
+  flex: 0 0 auto;
+  align-items: center;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+}
+
+.consultation-modal > .modal-head h2 {
+  font-size: 1.15rem;
+}
+
+.consultation-modal > .modal-head .icon-btn {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+}
+
+.consultation-modal > .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 0 4px 10px 0;
+  scrollbar-gutter: stable;
+}
+
+.consultation-modal .quick-preset-row {
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.consultation-modal .quick-preset-row[aria-label="Consultation edit history"] {
+  grid-column: 1;
+}
+
+.consultation-modal .quick-preset-row[aria-label="Consultation edit history"] > span {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.consultation-modal .section-adder-row {
+  margin: 0;
+}
+
+.consultation-modal .quick-preset-row + .section-adder-row {
+  grid-column: 2;
+}
+
+.consultation-modal .pill,
+.consultation-modal .add-section-btn {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+
+.consultation-modal .service-section-box {
+  min-width: 0;
+  padding: 12px;
+  margin: 0;
+  box-shadow: none;
+}
+
+.consultation-modal .service-section-header {
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.consultation-modal .service-section-title-group {
+  gap: 8px;
+}
+
+.consultation-modal .service-section-box > .detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+  align-items: start;
+}
+
+.consultation-modal .clinical-autocomplete {
+  grid-column: auto;
+  min-width: 0;
+}
+
+.consultation-modal .consultation-template-tools {
+  padding: 8px 0;
+  gap: 8px;
+}
+
+.consultation-modal .field-block {
+  gap: 4px;
+  min-width: 0;
+}
+
+.consultation-modal .lead-input {
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 0.86rem;
+}
+
+.consultation-modal > .modal-actions {
+  position: static;
+  flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 0;
+  padding-top: 10px;
+  background: #fff;
+}
+
+@media (max-width: 700px) {
+  .consultation-modal {
+    height: calc(100vh - 40px);
+    height: calc(100dvh - 40px);
+    padding: 12px;
+    border-radius: 14px;
+  }
+
+  .consultation-modal > .modal-body,
+  .consultation-modal .service-section-box > .detail-grid,
+  .consultation-modal .consultation-template-tools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .consultation-modal .quick-preset-row + .section-adder-row {
+    grid-column: 1;
+    justify-content: flex-start;
+  }
+
+  .consultation-modal .quick-preset-row[aria-label="Consultation edit history"] > span {
+    flex-basis: 100%;
+  }
+
+  .consultation-modal .service-input-label {
+    flex-wrap: wrap;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .consultation-modal .service-name-input {
+    min-width: 0;
+  }
 }
 
 .treatment-modal {
@@ -5074,10 +5314,22 @@ textarea:focus-visible,
 }
 
 .consultation-modal .clinical-textarea {
-  min-height: 150px;
-  padding: 12px 14px;
-  line-height: 1.55;
+  height: 108px;
+  min-height: 88px;
+  padding: 8px 10px;
+  line-height: 1.45;
   resize: vertical;
+}
+
+/* The template editor shares controls, but does not need the full consultation canvas. */
+.consultation-modal[aria-label="Treatment Template"] {
+  width: min(1000px, 100%);
+  height: auto;
+  max-height: calc(100dvh - 32px);
+}
+
+.consultation-modal[aria-label="Treatment Template"] > .modal-body {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .clinical-autocomplete { position: relative; }
 .clinical-autocomplete-results {
@@ -5134,7 +5386,7 @@ textarea.lead-input,
 }
 
 .diet-builder-head {
-  padding: 16px 24px;
+  padding: 12px 16px;
   background: linear-gradient(135deg, #f0f7f4 0%, #e6f3ee 100%);
   border-bottom: 1px solid #d4e8df;
   display: flex;
@@ -5199,12 +5451,13 @@ textarea.lead-input,
 }
 
 .diet-builder-body {
-  padding: 22px 24px;
+  padding: 14px 16px;
+  min-height: 0;
   overflow-y: auto;
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 12px;
   background: #f8fbfa;
 }
 
@@ -5213,12 +5466,12 @@ textarea.lead-input,
   background: #ffffff;
   border: 1px solid #dcebe5;
   border-radius: 14px;
-  padding: 18px 20px;
+  padding: 12px 14px;
   box-shadow: 0 2px 10px rgba(19, 143, 134, 0.04);
 }
 
 .diet-section-header {
-  margin-bottom: 14px;
+  margin-bottom: 8px;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -5284,9 +5537,9 @@ textarea.lead-input,
 .diet-template-tools {
   display: grid;
   grid-template-columns: minmax(200px, 1.2fr) minmax(200px, 1.2fr) auto;
-  gap: 12px;
+  gap: 8px;
   align-items: flex-end;
-  padding-top: 14px;
+  padding-top: 8px;
   margin-top: 14px;
   border-top: 1px dashed #dcebe5;
 }
@@ -5567,13 +5820,13 @@ textarea.lead-input,
 
 /* Sticky Modal Footer */
 .diet-builder-foot {
-  padding: 14px 24px;
+  padding: 10px 16px;
   background: #ffffff;
   border-top: 1px solid #dcebe5;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex-shrink: 0;
   box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.03);
 }
@@ -6227,15 +6480,15 @@ textarea.lead-input,
 .care-report { margin-bottom: 24px; min-width: 0; }
 .care-modal-backdrop { position: fixed; inset: 0; background: #102d2466; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 20px; }
 .care-modal { width: min(820px,100%); max-height: 92dvh; overflow-y: auto; background: #fff; border-radius: 18px; box-shadow: 0 24px 80px #102d2440; }
-.care-modal-head { padding: 20px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #e5eee8; }
+.care-modal-head { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid #e5eee8; }
 .care-modal-head h2 { margin: 0; font-size: 1.2rem; color: var(--green); }
-.care-form-grid { padding: 22px 24px; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px; }
+.care-form-grid { padding: 12px 16px; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 14px; }
 .care-form-grid .lead-input { width: 100%; min-width: 0; }
-.care-service-checks { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; border: 1px solid #dce7df; border-radius: 10px; padding: 16px; max-height: 240px; overflow-y: auto; }
+.care-service-checks { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; border: 1px solid #dce7df; border-radius: 10px; padding: 10px; max-height: 240px; overflow-y: auto; }
 .care-service-checks legend { color: #345e48; font-weight: 600; padding: 0 5px; }
 .care-service-checks label, .care-checkbox { display: flex; align-items: center; gap: 9px; font-size: .82rem; }
 .care-service-checks input, .care-checkbox input { accent-color: #087c68; }
-.care-modal-foot { padding: 16px 24px; border-top: 1px solid #e5eee8; display: flex; justify-content: flex-end; gap: 12px; }
+.care-modal-foot { position: sticky; bottom: 0; background: #fff; padding: 10px 16px; border-top: 1px solid #e5eee8; display: flex; justify-content: flex-end; gap: 8px; }
 .care-error { padding: 10px 16px; margin: 0 24px 15px; background: #fff1ee; color: #9e3226; border-radius: 8px; }
 .care-full { grid-column: 1 / -1; margin: 0; }
 @media(max-width:1100px){ .care-stats { grid-template-columns: repeat(3,minmax(0,1fr)); } }
@@ -6271,4 +6524,61 @@ textarea.lead-input,
   width: 20px;
   height: 20px;
   accent-color: #138f86;
+}
+
+/* Keep compact dialogs comfortable to tap on narrow screens. */
+@media (max-width: 700px) {
+  .modal-backdrop {
+    padding: 8px;
+  }
+
+  .modal-shell {
+    max-height: calc(100dvh - 16px);
+    padding: 12px;
+    border-radius: 14px;
+  }
+
+  .modal-shell > .modal-body {
+    gap: 10px;
+  }
+
+  .modal-shell > .modal-body:where(.detail-grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .modal-shell .lead-input,
+  .modal-shell .pill,
+  .care-modal .lead-input,
+  .care-modal .pill {
+    min-height: 44px;
+  }
+
+  .modal-shell .service-section-box {
+    padding: 10px;
+  }
+
+  .consultation-modal[aria-label="Treatment Template"] > .modal-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .modal-actions {
+    bottom: -12px;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .diet-builder-body {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .diet-section-card {
+    padding: 10px;
+  }
+
+  .care-modal-head,
+  .care-form-grid,
+  .care-modal-foot {
+    padding: 12px;
+  }
 }

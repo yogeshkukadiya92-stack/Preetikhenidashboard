@@ -45,6 +45,18 @@ function asImportRows(value) {
   return [];
 }
 
+function appointmentDayKey(offset = 0, now = new Date()) {
+  const date = new Date(now);
+  date.setDate(date.getDate() + offset);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function appointmentRowDate(row) {
+  const value = String(row[2] ?? '').trim();
+  const local = value.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  return local ? `${local[3]}-${local[2].padStart(2, '0')}-${local[1].padStart(2, '0')}` : value.slice(0, 10);
+}
+
 export function SearchableFieldPicker({ value, options, placeholder, onChange, onSelect, searchOnly = false, emptyMessage }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -111,6 +123,15 @@ export function SearchableFieldPicker({ value, options, placeholder, onChange, o
 
 export function GenericModulePage({ title, description, stats, columns, rows, fieldOptions = {}, searchableFieldOptions = {}, fieldTypes = {}, rowActions = null, filterPresets = [], viewPresets = [], normalizeRows = (value) => value, sortRows = null }) {
   const { branchKey, currentBranch } = useBranch();
+  const isAppointmentsPage = title === 'Appointments';
+  const [today, setToday] = useState(() => appointmentDayKey());
+  const tomorrow = appointmentDayKey(1, new Date(`${today}T12:00:00`));
+  const appointmentViews = isAppointmentsPage ? [
+    ...viewPresets.map((preset) => preset.id === 'today' ? {
+      ...preset, match: (row) => appointmentRowDate(row) === today,
+    } : preset),
+    { id: 'tomorrow', label: 'Tomorrow Appointments', match: (row) => appointmentRowDate(row) === tomorrow },
+  ] : viewPresets;
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedRow, setSelectedRow] = useState(null);
   const [recentlyAddedRow, setRecentlyAddedRow] = useState(null);
@@ -124,6 +145,7 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
   const [appointmentNameFilter, setAppointmentNameFilter] = useState('');
   const [appointmentDateFrom, setAppointmentDateFrom] = useState('');
   const [appointmentDateTo, setAppointmentDateTo] = useState('');
+  const [appointmentSelectedDate, setAppointmentSelectedDate] = useState('');
   const [activeView, setActiveView] = useState(viewPresets[0]?.id ?? 'all');
   const [addOpen, setAddOpen] = useState(false);
   const [draftRow, setDraftRow] = useState(columns.map(() => ''));
@@ -134,9 +156,27 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
   const handledAddAction = useRef('');
   const hasMountedRows = useRef(false);
   const skipCloudWrite = useRef(false);
-  const activeViewPredicate = viewPresets.find((preset) => preset.id === activeView)?.match ?? null;
-  const activeViewLabel = viewPresets.find((preset) => preset.id === activeView)?.label ?? 'All';
-  const isAppointmentsPage = title === 'Appointments';
+  const activeViewPredicate = appointmentViews.find((preset) => preset.id === activeView)?.match ?? null;
+  const activeViewLabel = activeView === 'day' ? `Daily · ${appointmentSelectedDate}` : appointmentViews.find((preset) => preset.id === activeView)?.label ?? 'All';
+  const selectedAppointmentDay = activeView === 'today' ? today : activeView === 'tomorrow' ? tomorrow : activeView === 'day' ? appointmentSelectedDate : '';
+  const todayCount = tableRows.filter((row) => appointmentRowDate(row) === today).length;
+  const tomorrowCount = tableRows.filter((row) => appointmentRowDate(row) === tomorrow).length;
+  const displayStats = isAppointmentsPage ? [
+    { label: 'Today', value: todayCount },
+    { label: 'Tomorrow', value: tomorrowCount },
+    { label: 'Tomorrow Follow-ups', value: tableRows.filter((row) => appointmentRowDate(row) === tomorrow && String(row[4]).trim().toLowerCase() === 'follow-up').length },
+  ] : stats;
+
+  useEffect(() => {
+    if (!isAppointmentsPage) return;
+    const refreshDay = () => setToday(appointmentDayKey());
+    const timer = window.setInterval(refreshDay, 60000);
+    window.addEventListener('focus', refreshDay);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshDay);
+    };
+  }, [isAppointmentsPage]);
 
   useEffect(() => {
     const closeTransientUi = (event) => {
@@ -178,9 +218,13 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
     };
     window.addEventListener('storage', refresh);
     window.addEventListener('moms-pathshala:cloud-hydrated', refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('moms-pathshala:journey-updated', refresh);
     return () => {
       window.removeEventListener('storage', refresh);
       window.removeEventListener('moms-pathshala:cloud-hydrated', refresh);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('moms-pathshala:journey-updated', refresh);
     };
   }, [storageKey]);
 
@@ -188,7 +232,8 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
     if (activeViewPredicate && !activeViewPredicate(row, columns)) return false;
     if (isAppointmentsPage) {
       const patientName = String(row[0] ?? '').toLowerCase();
-      const appointmentDate = String(row[2] ?? '');
+      const appointmentDate = appointmentRowDate(row);
+      if (selectedAppointmentDay && appointmentDate !== selectedAppointmentDay) return false;
       if (appointmentNameFilter.trim() && !patientName.includes(appointmentNameFilter.trim().toLowerCase())) return false;
       if (appointmentDateFrom && appointmentDate < appointmentDateFrom) return false;
       if (appointmentDateTo && appointmentDate > appointmentDateTo) return false;
@@ -199,6 +244,7 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
     if (columnIndex === -1) return row.join(' ').toLowerCase().includes(filterText.toLowerCase());
     return String(row[columnIndex] ?? '').toLowerCase().includes(filterText.toLowerCase());
   }).sort((left, right) => {
+    if (isAppointmentsPage && selectedAppointmentDay) return String(left[3] ?? '').localeCompare(String(right[3] ?? ''));
     if (left === recentlyAddedRow) return -1;
     if (right === recentlyAddedRow) return 1;
     return typeof sortRows === 'function' ? sortRows(left, right) : 0;
@@ -267,10 +313,24 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
     { label: 'Share summary', description: 'Copy record count', onClick: () => runAction('Share') },
   ];
 
-  const viewItems = viewPresets.map((preset) => ({
+  const selectAppointmentDay = (view, date = '') => {
+    setActiveView(view);
+    setAppointmentSelectedDate(date);
+    setAppointmentNameFilter('');
+    setAppointmentDateFrom('');
+    setAppointmentDateTo('');
+    setFilterText('');
+    setActionMessage(view === 'all' ? 'All appointments shown.' : 'Daily appointments and Patient Journey follow-ups shown in time order.');
+  };
+
+  const viewItems = appointmentViews.map((preset) => ({
     label: preset.label,
     description: preset.id === activeView ? 'Current view' : 'Switch view',
     onClick: () => {
+      if (isAppointmentsPage) {
+        selectAppointmentDay(preset.id);
+        return;
+      }
       setActiveView(preset.id);
       setActionMessage(`${preset.label} view opened.`);
     },
@@ -329,7 +389,7 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
           </div>
         </div>
         <div className="module-stats">
-          {stats.map((stat, index) => (
+          {displayStats.map((stat, index) => (
             <div className={`mini-stat mini-stat-${index % 3}`} key={stat.label}>
               <span>{stat.label}</span>
               <strong>{stat.value}</strong>
@@ -362,6 +422,30 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
         )}
       >
         <input ref={importInputRef} className="hidden-file-input" type="file" accept=".csv,.json" onChange={async (event) => handleFile(event.target.files?.[0])} />
+        {isAppointmentsPage && (
+          <div className="filter-panel" aria-label="Daily appointments">
+            <div className="filter-pills" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              {[
+                ['today', 'Today', todayCount],
+                ['tomorrow', 'Tomorrow', tomorrowCount],
+                ['all', 'All Appointments', tableRows.length],
+              ].map(([id, label, count]) => (
+                <button key={id} className={`sheet-tab filter-pill ${activeView === id ? 'active' : ''}`} type="button" aria-pressed={activeView === id} onClick={() => selectAppointmentDay(id)}>
+                  {label} ({count})
+                </button>
+              ))}
+              <label className="field-block">
+                <span>Choose day</span>
+                <input className="lead-input" type="date" aria-label="Choose appointment day" value={selectedAppointmentDay} onChange={(event) => selectAppointmentDay(event.target.value ? 'day' : 'all', event.target.value)} />
+              </label>
+            </div>
+            <p className="subtle" aria-live="polite" style={{ margin: 0 }}>
+              {selectedAppointmentDay
+                ? `${selectedAppointmentDay}: ${filteredRows.length} appointment(s), including ${filteredRows.filter((row) => String(row[4]).trim().toLowerCase() === 'follow-up').length} follow-up(s).`
+                : 'Choose Today or Tomorrow to see daily appointments and follow-ups saved from Patient Journey.'}
+            </p>
+          </div>
+        )}
         {isAppointmentsPage && (
           <div className="appointment-filter-bar" aria-label="Appointment filters">
             <label className="field-block">
@@ -449,8 +533,8 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
             ))
           ) : (
             <div className="empty-state compact-empty table-empty">
-              <strong>No records yet.</strong>
-              <p>Add a record or import a file to start using this module.</p>
+              <strong>{isAppointmentsPage && selectedAppointmentDay ? 'No appointments for this day.' : 'No records yet.'}</strong>
+              <p>{isAppointmentsPage && selectedAppointmentDay ? 'Try another day or clear the search filters.' : 'Add a record or import a file to start using this module.'}</p>
               <button className="pill primary-action" type="button" onClick={openAddModal}>+ Add {title}</button>
             </div>
           )}
