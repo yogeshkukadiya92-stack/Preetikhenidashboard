@@ -2320,8 +2320,17 @@ export function ClientJourneyPage() {
     if (!appointmentForm.date || !appointmentForm.time) return;
     const current = normalizeAppointments(loadValue(appointmentsKey, []));
     const row = [selectedClient, appointmentForm.mobile, appointmentForm.date, appointmentForm.time, appointmentForm.type, appointmentForm.status];
-    window.localStorage.setItem(appointmentsKey, JSON.stringify([row, ...current]));
-    setAppointments(normalizeAppointments([row, ...current]));
+    const previous = stageModal === 'appointment' && journey.appointmentData;
+    const previousId = previous && appointmentVisitId([
+      selectedClient, previous.mobile, previous.date ?? journey.visitDate, previous.time, previous.type,
+    ]);
+    const nextId = appointmentVisitId(row);
+    const nextAppointments = [row, ...current.filter((item) => {
+      const id = appointmentVisitId(item);
+      return id !== nextId && id !== previousId;
+    })];
+    window.localStorage.setItem(appointmentsKey, JSON.stringify(nextAppointments));
+    setAppointments(normalizeAppointments(nextAppointments));
     if (stageModal === 'returning-visit') {
       const visitId = `visit-${appointmentForm.date}-${Date.now()}`;
       const now = new Date().toISOString();
