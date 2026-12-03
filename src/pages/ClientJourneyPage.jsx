@@ -848,6 +848,49 @@ function SearchablePresetInput({ label, value, options, onChange, onSelect, onCo
   );
 }
 
+const INVESTIGATION_REPORTS = ['TRI/HDL', 'HB', 'Uric acid', 'SGPT', 'HbA1c', 'TSH', 'Vitamin B12', 'Vitamin D3'];
+
+function InvestigationInput({ value, onChange }) {
+  const [date, setDate] = useState(localDateKey);
+  const [results, setResults] = useState({});
+  const hasResults = INVESTIGATION_REPORTS.some((name) => String(results[name] || '').trim());
+  const addReports = () => {
+    if (!date || !hasResults) return;
+    const [year, month, day] = date.split('-');
+    const report = [`Date: ${day}/${month}/${year}`, ...INVESTIGATION_REPORTS
+      .filter((name) => String(results[name] || '').trim())
+      .map((name) => `${name}: ${results[name].trim()}`)].join('\n');
+    onChange([String(value || '').trim(), report].filter(Boolean).join('\n\n'));
+    setResults({});
+  };
+  return (
+    <div className="field-block full-field">
+      <strong>Investigation</strong>
+      <label className="field-block">
+        <span>Report date</span>
+        <input className="lead-input" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+      </label>
+      <div className="detail-grid">
+        {INVESTIGATION_REPORTS.map((name) => (
+          <label className="field-block" key={name}>
+            <span>{name}</span>
+            <input className="lead-input" type="text" inputMode="decimal" value={results[name] || ''}
+              placeholder="Enter report value"
+              onChange={(event) => setResults((current) => ({ ...current, [name]: event.target.value }))} />
+          </label>
+        ))}
+      </div>
+      <button className="pill" type="button" disabled={!date || !hasResults} onClick={addReports}>Add dated reports</button>
+      <label className="field-block">
+        <span>Saved reports / other investigations</span>
+        <textarea className="lead-input" rows="6" value={value ?? ''}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder="Add reports above, or enter other investigations here..." />
+      </label>
+    </div>
+  );
+}
+
 function ClinicalAutocompleteTextarea({ label, value, options, onChange, rows, individualSymptoms = false }) {
   const [focused, setFocused] = useState(false);
   const currentLine = String(value ?? '').split(individualSymptoms ? /[,;\n]/ : /\n/).at(-1)?.trim() ?? '';
@@ -3667,16 +3710,10 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                       onChange={(value) => updateConsultationSection(secIndex, 'diagnosis', value)}
                       placeholder="Type 1-2 keywords, e.g. diabetes"
                     />
-                    <label className="field-block full-field">
-                      <span>Investigation</span>
-                      <textarea
-                        className="lead-input"
-                        rows="2"
-                        value={sec.investigation ?? ''}
-                        onChange={(event) => updateConsultationSection(secIndex, 'investigation', event.target.value)}
-                        placeholder="Optional investigation, lab test, imaging, report, or any note..."
-                      />
-                    </label>
+                    <InvestigationInput
+                      value={sec.investigation}
+                      onChange={(value) => updateConsultationSection(secIndex, 'investigation', value)}
+                    />
                     <div className="doctor-note-builder full-field">
                       <SearchablePresetInput
                         label="Doctor Notes"
