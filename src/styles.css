@@ -6582,3 +6582,20 @@ textarea.lead-input,
     padding: 12px;
   }
 }
+
+.investigation-result-row {
+  display: grid;
+  grid-template-columns: minmax(0, 8rem) minmax(0, 14rem);
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.treatment-modal > .modal-actions {
+  flex-wrap: wrap;
+}
+
+.journey-save-error {
+  flex: 1 0 100%;
+  color: var(--danger, #a62a2a);
+  text-align: right;
+}

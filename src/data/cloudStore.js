@@ -5,6 +5,7 @@ let syncInstalled = false;
 let refreshInstalled = false;
 let syncPausedUntil = 0;
 const syncChains = new Map();
+const localRevisions = new Map();
 const PENDING_KEY = 'moms-pathshala:cloud-pending:v2';
 const REFRESH_INTERVAL_MS = 5_000;
 const API_REQUEST_TIMEOUT_MS = 10_000;
@@ -114,16 +115,18 @@ export async function hydrateCloudState() {
         && !key.startsWith(allowedPrefix)) window.localStorage.removeItem(key);
     });
   }
+  const revisionsAtRequest = new Map(localRevisions);
+  const pendingAtRequest = readPending();
   const rows = await request('/api/app-state?branch=workspace');
   if (!Array.isArray(rows)) return 0;
   const pending = readPending();
-  const cloudKeys = new Set();
   let changedKeys = 0;
   const updatedKeys = [];
   rows.forEach((row) => {
     if (!shouldSync(row.key)) return;
-    cloudKeys.add(row.key);
-    if (Object.prototype.hasOwnProperty.call(pending, row.key)) return;
+    // A refresh can return an older value even after the local write has synced.
+    if (Object.hasOwn(pending, row.key) || Object.hasOwn(pendingAtRequest, row.key)
+      || revisionsAtRequest.get(row.key) !== localRevisions.get(row.key)) return;
     const cloudValue = JSON.stringify(row.value);
     if (window.localStorage.getItem(row.key) !== cloudValue) {
       originalSetItem.call(window.localStorage, row.key, cloudValue);
@@ -147,6 +150,7 @@ export function installCloudSync() {
     const unchanged = this.getItem(key) === String(value);
     originalSetItem.call(this, key, value);
     if (!unchanged && this === window.localStorage && shouldSync(String(key)) && !cloudSyncPaused()) {
+      localRevisions.set(String(key), (localRevisions.get(String(key)) ?? 0) + 1);
       queuePending(String(key), String(value));
       syncCloudValue(String(key), String(value)).catch(() => {});
     }

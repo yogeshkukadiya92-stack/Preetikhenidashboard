@@ -1,4 +1,5 @@
 import Installments, { missingInstallmentDate } from '../components/Installments.jsx';
+import { collectReports, combineInvestigation, INVESTIGATION_REPORTS } from '../data/investigationReports.js';
 import { sortMeals } from '../data/sortMeals.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -848,46 +849,45 @@ function SearchablePresetInput({ label, value, options, onChange, onSelect, onCo
   );
 }
 
-const INVESTIGATION_REPORTS = ['TRI/HDL', 'HB', 'Uric acid', 'SGPT', 'HbA1c', 'TSH', 'Vitamin B12', 'Vitamin D3'];
+const DEFAULT_INVESTIGATION_REPORT_DATE = '2026-12-02';
+const reportDateFormatter = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+});
+const reportSavedMessage = (date) => `Saved for ${reportDateFormatter.format(new Date(date))}`;
 
-function InvestigationInput({ value, onChange }) {
-  const [date, setDate] = useState(localDateKey);
-  const [results, setResults] = useState({});
-  const hasResults = INVESTIGATION_REPORTS.some((name) => String(results[name] || '').trim());
-  const addReports = () => {
-    if (!date || !hasResults) return;
-    const [year, month, day] = date.split('-');
-    const report = [`Date: ${day}/${month}/${year}`, ...INVESTIGATION_REPORTS
-      .filter((name) => String(results[name] || '').trim())
-      .map((name) => `${name}: ${results[name].trim()}`)].join('\n');
-    onChange([String(value || '').trim(), report].filter(Boolean).join('\n\n'));
-    setResults({});
-  };
+function InvestigationInput({ reports, date, draft, onDateChange, onDraftChange, onSave }) {
+  const [savedDate, setSavedDate] = useState('');
+  const results = draft ?? reports.get(date) ?? {};
+  const canSave = date && draft && (reports.has(date) || INVESTIGATION_REPORTS.some((name) => results[name]?.trim()));
+
   return (
-    <div className="field-block full-field">
+    <section className="service-section-box field-block full-field" aria-label="Investigation">
       <strong>Investigation</strong>
       <label className="field-block">
         <span>Report date</span>
-        <input className="lead-input" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+        <input className="lead-input" type="date" value={date} onChange={(event) => {
+          onDateChange(event.target.value);
+          setSavedDate('');
+        }} />
       </label>
-      <div className="detail-grid">
-        {INVESTIGATION_REPORTS.map((name) => (
-          <label className="field-block" key={name}>
-            <span>{name}</span>
-            <input className="lead-input" type="text" inputMode="decimal" value={results[name] || ''}
-              placeholder="Enter report value"
-              onChange={(event) => setResults((current) => ({ ...current, [name]: event.target.value }))} />
-          </label>
-        ))}
+      <div className="quick-preset-row">
+        <button className="pill primary-action" type="button" disabled={!canSave} onClick={() => {
+          onSave();
+          setSavedDate(date);
+        }}>Save report</button>
+        <small role="status">{savedDate && reportSavedMessage(savedDate)}</small>
       </div>
-      <button className="pill" type="button" disabled={!date || !hasResults} onClick={addReports}>Add dated reports</button>
-      <label className="field-block">
-        <span>Saved reports / other investigations</span>
-        <textarea className="lead-input" rows="6" value={value ?? ''}
-          onChange={(event) => onChange(event.target.value)}
-          placeholder="Add reports above, or enter other investigations here..." />
-      </label>
-    </div>
+      {INVESTIGATION_REPORTS.map((name) => (
+        <label className="investigation-result-row" key={name}>
+          <span>{name}</span>
+          <input className="lead-input" type="text" inputMode="decimal" disabled={!date} value={results[name] ?? ''}
+            onChange={(event) => {
+              onDraftChange({ ...results, [name]: event.target.value });
+              setSavedDate('');
+            }} />
+        </label>
+      ))}
+    </section>
   );
 }
 
@@ -1031,6 +1031,9 @@ export function ClientJourneyPage() {
   const [todayKey, setTodayKey] = useState(() => localDateKey());
   const [consultationOpen, setConsultationOpen] = useState(false);
   const [consultationSaveError, setConsultationSaveError] = useState('');
+  const [reportDate, setReportDate] = useState(DEFAULT_INVESTIGATION_REPORT_DATE);
+  const [reportDraft, setReportDraft] = useState(null);
+  const [completedReport, setCompletedReport] = useState(null);
   const [consultation, setConsultation] = useState({ complaint: '', diagnosis: '', investigation: '', notes: '', doctorNotes: '', vitals: '' });
   const [consultationSections, setConsultationSections, consultationHistory] = useUndoableState(() => [
     { id: 'c-1', service: defaultService, complaint: '', diagnosis: '', investigation: '', notes: '', doctorNotes: '', vitals: '' }
@@ -1641,7 +1644,7 @@ export function ClientJourneyPage() {
       return {
         ...current,
         [selectedClient]: {
-          visits: visits.map((visit) => visit.id === targetId ? { ...visit, ...changes, updatedAt: now } : visit),
+          visits: visits.map((visit) => visit.id === targetId ? { ...visit, ...(typeof changes === 'function' ? changes(visit) : changes), updatedAt: now } : visit),
           activeVisitId: targetId,
         },
       };
@@ -1728,7 +1731,17 @@ export function ClientJourneyPage() {
     updateJourney({ forms: true, requiredForm, formsCompletedAt: new Date().toISOString(), formAutoMatched: true });
   }, [selectedClient, activeVisitId, journey.forms, journey.formAutoMatchDismissed, hasCurrentVisitFormResponse, requiredForm]);
 
+  const investigationReports = collectReports(consultationSectionsFromData(
+    journey.consultationData ?? previousConsultationVisit?.consultationData,
+  ));
+  const pendingReport = reportDate && reportDraft && (
+    investigationReports.has(reportDate) || INVESTIGATION_REPORTS.some((name) => reportDraft[name]?.trim())
+  ) ? { date: reportDate, results: reportDraft } : null;
+
   const openConsultation = () => {
+    setCompletedReport(null);
+    setReportDate([...investigationReports.keys()].sort().at(-1) ?? DEFAULT_INVESTIGATION_REPORT_DATE);
+    setReportDraft(null);
     const savedConsultation = journey.consultationData ?? previousConsultationVisit?.consultationData;
     const initialSections = consultationSectionsFromData(savedConsultation);
     if (!savedConsultation && journey.appointmentData?.type) {
@@ -1814,6 +1827,18 @@ export function ClientJourneyPage() {
     });
   };
 
+  const saveInvestigation = () => {
+    if (!pendingReport) return;
+    updateJourney((visit) => {
+      const data = visit.consultationData ?? previousConsultationVisit?.consultationData;
+      const sections = consultationSectionsFromData(data);
+      if (!data && visit.appointmentData?.type) sections[0].service = visit.appointmentData.type;
+      const updated = combineInvestigation(sections, [], pendingReport);
+      return { consultationData: { ...data, ...updated[0], sections: updated } };
+    });
+    setReportDraft(null);
+  };
+
   const saveConsultation = () => {
     const cleanedSections = consultationSections.map((sec, index) => ({
       ...sec,
@@ -1831,18 +1856,23 @@ export function ClientJourneyPage() {
     const hasAnyContent = cleanedSections.some((sec) => (
       sec.complaint || sec.notes || sec.doctorNotes || sec.diagnosis || sec.investigation || sec.vitals
     ));
-    if (!hasAnyContent) {
+    if (!hasAnyContent && !pendingReport && !investigationReports.size) {
       setConsultationSaveError('Please enter complaints, examination, vitals, diagnosis, investigation, or doctor notes before completing the consultation.');
       return;
     }
     setConsultationSaveError('');
 
-    const primary = cleanedSections[0] || {};
-    const consultationData = {
-      ...primary,
-      sections: cleanedSections,
-    };
-    updateJourney({ consultation: true, consultationData, consultedAt: new Date().toISOString() });
+    updateJourney((visit) => {
+      const sections = combineInvestigation(
+        cleanedSections, consultationSectionsFromData(visit.consultationData), pendingReport,
+      );
+      return {
+        consultation: true,
+        consultationData: { ...sections[0], sections },
+        consultedAt: new Date().toISOString(),
+      };
+    });
+    if (pendingReport) setCompletedReport({ client: selectedClient, date: pendingReport.date });
     setConsultationOpen(false);
   };
 
@@ -2975,6 +3005,9 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
               {/* 4. Tab 1: Clinical Workflow Stages */}
               {patientViewTab === 'workflow' && (
                 <>
+                  {completedReport?.client === selectedClient && (
+                    <small role="status">{reportSavedMessage(completedReport.date)}</small>
+                  )}
                   <div className="journey-stages-grid">
                     {STAGES.map(([id]) => {
                       const info = getStageInfo(id);
@@ -3349,6 +3382,7 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
           onSave={saveTreatment}
           saveLabel={journey.treatment ? 'Update Treatment' : 'Save Treatment'}
           shellClassName="treatment-modal"
+          saveError={treatmentSaveError}
         >
           <div className="treatment-template-tools">
             <label className="field-block">
@@ -3378,7 +3412,6 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
             </div>
           </div>
           {pastTreatmentApplied && <div className="action-note full-field"><strong>Past treatment loaded.</strong> Review the copied plan and medicines, then save this treatment.</div>}
-          {treatmentSaveError && <div className="action-note danger-note full-field" role="alert"><strong>Treatment not saved.</strong> {treatmentSaveError}</div>}
 
           <div className="section-adder-row full-field">
             <button className="add-section-btn" type="button" onClick={addTreatmentSection}>
@@ -3582,7 +3615,6 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
               <button className="icon-btn" type="button" onClick={() => setConsultationOpen(false)} aria-label="Close modal">x</button>
             </div>
             <div className="modal-body detail-grid">
-              {consultationSaveError && <div className="action-note full-field" role="alert">{consultationSaveError}</div>}
               <div className="quick-preset-row full-field" role="group" aria-label="Consultation edit history">
                 <button className="pill" type="button" disabled={!consultationHistory.canUndo} onClick={() => {
                   consultationHistory.undo();
@@ -3710,10 +3742,6 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                       onChange={(value) => updateConsultationSection(secIndex, 'diagnosis', value)}
                       placeholder="Type 1-2 keywords, e.g. diabetes"
                     />
-                    <InvestigationInput
-                      value={sec.investigation}
-                      onChange={(value) => updateConsultationSection(secIndex, 'investigation', value)}
-                    />
                     <div className="doctor-note-builder full-field">
                       <SearchablePresetInput
                         label="Doctor Notes"
@@ -3758,6 +3786,18 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                 </button>
               </div>
 
+              <InvestigationInput
+                reports={investigationReports}
+                date={reportDate}
+                draft={reportDraft}
+                onDateChange={(date) => {
+                  setReportDate(date);
+                  setReportDraft(null);
+                }}
+                onDraftChange={setReportDraft}
+                onSave={saveInvestigation}
+              />
+
               <datalist id="consultation-service-options">
                 {[...new Set([...serviceOptions, ...pastTreatmentOptions.map((option) => option.service)].filter(Boolean))].map((option) => (
                   <option key={option} value={option} />
@@ -3765,6 +3805,7 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
               </datalist>
             </div>
             <div className="modal-actions">
+              {consultationSaveError && <small className="journey-save-error" role="alert">{consultationSaveError}</small>}
               <button className="pill" type="button" onClick={() => setConsultationOpen(false)}>Cancel</button>
               <button className="pill primary-action" type="button" onClick={saveConsultation}>Complete Consultation</button>
             </div>
@@ -3775,8 +3816,8 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
   );
 }
 
-function JourneyModal({ title, client, children, onClose, onSave, saveLabel, saveDisabled = false, shellClassName = 'modal-small' }) {
-  return <div className="modal-backdrop" role="presentation" onClick={onClose}><div className={`modal-shell ${shellClassName}`} role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>{title}</h2><p>For patient: {client}</p></div><button className="icon-btn" type="button" onClick={onClose} aria-label="Close modal">x</button></div><div className="modal-body detail-grid">{children}</div><div className="modal-actions"><button className="pill" type="button" onClick={onClose}>Cancel</button><button className="pill primary-action" type="button" onClick={onSave} disabled={saveDisabled}>{saveLabel}</button></div></div></div>;
+function JourneyModal({ title, client, children, onClose, onSave, saveLabel, saveError, saveDisabled = false, shellClassName = 'modal-small' }) {
+  return <div className="modal-backdrop" role="presentation" onClick={onClose}><div className={`modal-shell ${shellClassName}`} role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>{title}</h2><p>For patient: {client}</p></div><button className="icon-btn" type="button" onClick={onClose} aria-label="Close modal">x</button></div><div className="modal-body detail-grid">{children}</div><div className="modal-actions">{saveError && <small className="journey-save-error" role="alert">{saveError}</small>}<button className="pill" type="button" onClick={onClose}>Cancel</button><button className="pill primary-action" type="button" onClick={onSave} disabled={saveDisabled}>{saveLabel}</button></div></div></div>;
 }
 
 export function DietPlanModal({
