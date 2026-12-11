@@ -13,7 +13,7 @@ export const PROGRAMS = {
 };
 export const isoToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
 export const newCareId = () => globalThis.crypto.randomUUID();
-export function emptyCareState() { return { enrollments: [], sessions: [], packages: [], services: [] }; }
+export function emptyCareState() { return { enrollments: [], sessions: [], packages: [], services: [], dismissedPanchakarmaAppointments: [] }; }
 export function readCareState(storage, branch) {
   try { const state = JSON.parse(storage.getItem(`moms-pathshala:${branch}:${CARE_STORAGE}`) ?? '{}'); return Object.fromEntries(Object.keys(emptyCareState()).map(k => [k, Array.isArray(state?.[k]) ? state[k] : []])); } catch { return emptyCareState(); }
 }

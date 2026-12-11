@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Card } from '../components/ui.jsx';
 import { useBranch } from '../context/BranchContext.jsx';
 import { loadLiveDashboardData } from '../data/liveData.js';
-import { CARE_STORAGE, carePatients, readCareState, newCareId, enrollmentBalance, receivedAmount } from '../data/carePrograms.js';
+import { CARE_STORAGE, carePatients, readCareState, newCareId, enrollmentBalance, receivedAmount, isoToday } from '../data/carePrograms.js';
 import { Field, Modal } from './CareProgramPage.jsx';
 
+const paymentModes = ['', 'Cash', 'GPay'];
+const paymentLabel = entry => [dateLabel(entry.date), money(entry.amount), entry.paymentMode].filter(Boolean).join(' · ');
 const completionOptions = [{ value: '', label: 'Select status' }, { value: 'Yes', label: 'Yes' }, { value: 'No', label: 'No' }];
 const completionLabel = value => value === 'Yes' || value === 'No' ? value : 'Not recorded';
 const money = value => `₹ ${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -37,7 +39,7 @@ export function PanchakarmaPage() {
     const mobile = Array.isArray(appointment) ? appointment[1] : appointment.Mobile ?? appointment.mobile;
     const service = Array.isArray(appointment) ? appointment[4] : appointment.Service ?? appointment.service ?? appointment.Type ?? appointment.type;
     if (!/panch(?:a)?karma/i.test(String(service || '')) || !name) return;
-    if ([...enrollments, ...automaticPatients].some(entry => samePatient(entry, name, mobile))) return;
+    if (automaticPatients.some(entry => samePatient(entry, name, mobile))) return;
     const patient = patients.find(entry => samePatient({ patientName: entry.name, mobile: entry.mobile }, name, mobile));
     automaticPatients.push({
       id: `appointment-panchakarma:${patient?.key || phone(mobile) || identity(name)}`,
@@ -47,15 +49,49 @@ export function PanchakarmaPage() {
       treatmentDays: [], paymentEntries: [], openingPaidAmount: 0, fee: '', remainingPayment: 0,
     });
   });
-  const rows = [...enrollments, ...automaticPatients].filter(e => `${e.patientName} ${e.name}`.toLowerCase().includes(search.toLowerCase()));
+  const visibleAppointments = automaticPatients.filter(row =>
+    !state.dismissedPanchakarmaAppointments.includes(row.id) &&
+    !enrollments.some(entry => samePatient(entry, row.patientName, row.mobile))
+  );
+  const rows = [...enrollments, ...visibleAppointments].filter(e => `${e.patientName} ${e.name}`.toLowerCase().includes(search.toLowerCase()));
   const update = (key, value) => setDraft(d => ({ ...d, [key]: value }));
-  const open = row => {
+  const open = (row, logVisit = false) => {
     setError('');
+    setMessage('');
     const days = row ? (row.treatmentDays || state.sessions.filter(s => s.enrollmentId === row.id).sort((a,b) => a.date.localeCompare(b.date)).map(s => ({ date: s.date, staff: s.therapist || '' }))) : [];
     setDraft({ doctorName: '', staffName: '', duration: '', dose: '', patientEntryMode: 'existing', patientName: '', patientKey: '', name: '', totalSessions: 1, installmentDate: '', feedbackTaken: '', reviewGiven: '', feedbackBy: '', feedbackDate: '', reviewBy: '', reviewDate: '', ...row,
       fee: row ? (row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row, live.payments).received + Number(row.remainingPayment || 0))) : '',
       openingPaidAmount: row ? enrollmentBalance(row, live.payments).received - (row.paymentEntries || []).reduce((sum, entry) => sum + Number(entry.amount), 0) - live.payments.filter(p => p.careEnrollmentId === row.id).reduce((sum, p) => sum + receivedAmount(p), 0) : 0,
-      newPayment: '', paymentDate: new Date().toLocaleDateString('en-CA'), treatmentDays: days });
+      newPayment: '', paymentMode: '', paymentDate: isoToday(),
+      treatmentDays: logVisit && days.length < Number(row.totalSessions) && !days.some(day => day.date === isoToday())
+        ? [...days, { date: isoToday(), staff: row.staffName || '' }]
+        : days });
+  };
+  const remove = row => {
+    if (!window.confirm(`Delete the Panchkarma entry for ${row.patientName} (${row.name})? This removes its treatment days and visit payment history.`)) return;
+    try {
+      const latest = readCareState(window.localStorage, currentBranch);
+      if (loadLiveDashboardData(currentBranch).payments.some(payment => payment.careEnrollmentId === row.id)) {
+        setMessage('This entry has linked receipts. Remove the linked receipts in Payments before deleting the Panchkarma entry.');
+        return;
+      }
+      const remaining = latest.enrollments.filter(entry => entry.id !== row.id);
+      const appointment = automaticPatients.find(entry => entry.id === row.id || samePatient(row, entry.patientName, entry.mobile));
+      const dismissed = new Set(latest.dismissedPanchakarmaAppointments);
+      if (appointment && !remaining.some(entry => entry.program === 'panchakarma' && samePatient(entry, appointment.patientName, appointment.mobile))) {
+        dismissed.add(appointment.id);
+      }
+      window.localStorage.setItem(branchKey(CARE_STORAGE), JSON.stringify({
+        ...latest,
+        enrollments: remaining,
+        sessions: latest.sessions.filter(session => session.enrollmentId !== row.id),
+        dismissedPanchakarmaAppointments: [...dismissed],
+      }));
+      window.dispatchEvent(new Event('moms-pathshala:care-updated'));
+      setMessage('Panchkarma entry deleted.');
+    } catch {
+      setMessage('Could not delete the Panchkarma entry. Please try again.');
+    }
   };
   const save = () => {
     const directEntry = draft.patientEntryMode === 'direct';
@@ -70,29 +106,38 @@ export function PanchakarmaPage() {
     if (!Number.isFinite(Number(draft.openingPaidAmount)) || Number(draft.openingPaidAmount) < 0) { setError('Enter a valid earlier paid amount.'); return; }
     if (!Number.isFinite(Number(draft.newPayment)) || Number(draft.newPayment) < 0) { setError('Enter a valid payment amount.'); return; }
     if (Number(draft.newPayment) > 0 && !draft.paymentDate) { setError('Enter the payment date.'); return; }
+    if (Number(draft.newPayment) > 0 && !paymentModes.slice(1).includes(draft.paymentMode)) { setError('Select Cash or GPay for this payment.'); return; }
     try {
       const latest = readCareState(window.localStorage, currentBranch);
       const latestPayments = loadLiveDashboardData(currentBranch).payments;
       const existing = latest.enrollments.find(e => e.id === draft.id);
-      const balance = enrollmentBalance({ ...existing, ...draft }, latestPayments);
-      if (balance.received + Number(draft.newPayment) > Number(draft.fee)) { setError('Total service amount cannot be less than the payments received.'); return; }
+      if (draft.id && !existing && (!visibleAppointments.some(row => row.id === draft.id) || latest.dismissedPanchakarmaAppointments.includes(draft.id))) {
+        setError('This entry is no longer available. Close the form and reopen the patient list.'); return;
+      }
+      const balance = enrollmentBalance(draft, latestPayments);
+      const dueInPaise = Math.round(Number(draft.fee) * 100) - Math.round(balance.received * 100) - Math.round(Number(draft.newPayment) * 100);
+      if (dueInPaise < 0) { setError('Total service amount cannot be less than the payments received.'); return; }
       const paymentEntries = [...(draft.paymentEntries || [])];
-      if (Number(draft.newPayment) > 0) paymentEntries.push({ id: newCareId(), amount: Number(draft.newPayment), date: draft.paymentDate });
+      if (Number(draft.newPayment) > 0) paymentEntries.push({ id: newCareId(), amount: Number(draft.newPayment), date: draft.paymentDate, paymentMode: draft.paymentMode });
       const row = { ...draft, openingPaidAmount: Number(draft.openingPaidAmount), paymentEntries, id: draft.id || newCareId(), program: 'panchakarma', patientKey: draft.patientKey || `direct:${newCareId()}`, patientName: patient?.name || draft.patientName.trim(), clientId: patient?.id || draft.clientId, mobile: patient?.mobile || draft.mobile,
-        totalSessions: Number(draft.totalSessions), startDate: draft.treatmentDays[0]?.date || draft.startDate || '', serviceIds: draft.serviceIds || [], status: draft.status || 'Active', fee: Number(draft.fee), remainingPayment: Number(draft.fee) - balance.received - Number(draft.newPayment) };
-      delete row.newPayment; delete row.paymentDate; delete row.patientEntryMode;
+        totalSessions: Number(draft.totalSessions), startDate: draft.treatmentDays[0]?.date || (existing?.treatmentDays ? '' : draft.startDate) || '', serviceIds: draft.serviceIds || [], status: draft.status || 'Active', fee: Number(draft.fee), remainingPayment: dueInPaise / 100 };
+      delete row.newPayment; delete row.paymentMode; delete row.paymentDate; delete row.patientEntryMode;
       window.localStorage.setItem(branchKey(CARE_STORAGE), JSON.stringify({ ...latest, enrollments: [...latest.enrollments.filter(e => e.id !== row.id), row] }));
       window.dispatchEvent(new Event('moms-pathshala:care-updated'));
       setDraft(null); setMessage('Panchkarma record saved.');
     } catch { setError('Could not save. Please try again.'); }
   };
+  const selectedPatient = draft && patients.find(patient => patient.key === draft.patientKey);
+  const matchingCourses = draft && !draft.id
+    ? enrollments.filter(row => samePatient(row, selectedPatient?.name || draft.patientName, selectedPatient?.mobile))
+    : [];
   return <div className="care-page care-panchakarma">
     <div className="care-page-heading"><h1>Panchkarma</h1><button className="pill primary-action" onClick={() => open()}>+ Add Patient</button></div>
     {message && <p className="care-notice" role="status">{message}</p>}
     <Card title="Patients">
       <Field label="Search patient" value={search} onChange={setSearch}/>
       <div className="care-table-wrap"><table className="care-table"><thead><tr><th>Patient name</th><th>Type of Panchkarma / Duration / Dose</th><th>Doctor & staff</th><th>Total days suggested by doctor</th><th>Day, date & staff</th><th>Total service amount</th><th>Paid amount & history</th><th>Pending amount</th><th>Installment date</th><th>Feedback taken? / By & date</th><th>Google review given? / By & date</th><th>Action</th></tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id}><td><strong>{row.patientName}</strong></td><td><strong>{row.name}</strong><small>Duration: {row.duration || '—'}</small><small>Dose: {row.dose || '—'}</small></td><td><small>Doctor: {row.doctorName || '—'}</small><small>Staff: {row.staffName || '—'}</small></td><td>{row.totalSessions}</td><td>{(row.treatmentDays || state.sessions.filter(s => s.enrollmentId === row.id).map(s => ({date:s.date,staff:s.therapist}))).map((day,i) => <small key={i}>Day {i+1}: {dateLabel(day.date)} · {day.staff || '—'}</small>)}</td><td>{money(row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0)))}</td><td><strong>{money(enrollmentBalance(row,live.payments).received)}</strong>{Number(row.openingPaidAmount) > 0 ? <small>Earlier payments: {money(row.openingPaidAmount)}</small> : row.openingPaidAmount == null && row.payment ? <small>Earlier payments: {row.payment}</small> : null}{(row.paymentEntries || []).map(entry => <small key={entry.id}>{dateLabel(entry.date)} · {money(entry.amount)}</small>)}</td><td>{money(Math.max(0, (row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0))) - enrollmentBalance(row,live.payments).received))}</td><td>{dateLabel(row.installmentDate)}</td><td><strong>{completionLabel(row.feedbackTaken)}</strong><small>{row.feedbackBy || '—'}</small><small>{dateLabel(row.feedbackDate)}</small></td><td><strong>{completionLabel(row.reviewGiven)}</strong><small>{row.reviewBy || '—'}</small><small>{dateLabel(row.reviewDate)}</small></td><td><button className="pill" onClick={() => open(row)}>Edit</button></td></tr>)}</tbody>
+        <tbody>{rows.map(row => <tr key={row.id}><td><strong>{row.patientName}</strong></td><td><strong>{row.name}</strong><small>Duration: {row.duration || '—'}</small><small>Dose: {row.dose || '—'}</small></td><td><small>Doctor: {row.doctorName || '—'}</small><small>Staff: {row.staffName || '—'}</small></td><td>{row.totalSessions}</td><td>{(row.treatmentDays || state.sessions.filter(s => s.enrollmentId === row.id).map(s => ({date:s.date,staff:s.therapist}))).map((day,i) => <small key={i}>Day {i+1}: {dateLabel(day.date)} · {day.staff || '—'}</small>)}</td><td>{money(row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0)))}</td><td><strong>{money(enrollmentBalance(row,live.payments).received)}</strong>{Number(row.openingPaidAmount) > 0 ? <small>Earlier payments: {money(row.openingPaidAmount)}</small> : row.openingPaidAmount == null && row.payment ? <small>Earlier payments: {row.payment}</small> : null}{(row.paymentEntries || []).map(entry => <small key={entry.id}>{paymentLabel(entry)}</small>)}</td><td>{money(Math.max(0, (row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0))) - enrollmentBalance(row,live.payments).received))}</td><td>{dateLabel(row.installmentDate)}</td><td><strong>{completionLabel(row.feedbackTaken)}</strong><small>{row.feedbackBy || '—'}</small><small>{dateLabel(row.feedbackDate)}</small></td><td><strong>{completionLabel(row.reviewGiven)}</strong><small>{row.reviewBy || '—'}</small><small>{dateLabel(row.reviewDate)}</small></td><td><button className="pill" onClick={() => open(row)}>Edit</button>{enrollments.includes(row) && <button className="pill" onClick={() => open(row, true)}>Log visit</button>}<button className="pill" onClick={() => remove(row)}>Delete</button></td></tr>)}</tbody>
       </table>{!rows.length && <p className="care-empty">No Panchkarma records found.</p>}</div>
     </Card>
     {draft && <Modal title="Panchkarma" onClose={() => setDraft(null)} onSave={save} error={error}>
@@ -106,6 +151,13 @@ export function PanchakarmaPage() {
         <Field label="Patient name" required value={draft.patientName} onChange={v => update('patientName',v)}/> :
         <Field label="Patient name" required value={draft.patientKey} onChange={v => update('patientKey',v)} options={[{value:'',label:'Select patient'},...patients.map(p => ({value:p.key,label:p.name}))]}/>}
 
+      {matchingCourses.length > 0 && <div className="care-full">
+        <h3>Continue an existing course</h3>
+        {matchingCourses.map(row => <button type="button" className="pill" key={row.id} onClick={() => open(row, true)}>
+          Log visit · {row.name} · {dateLabel(row.startDate)}
+        </button>)}
+        <p className="care-hint">Use Log visit to keep the saved service amount and payment history. Use the fields below to start a new course.</p>
+      </div>}
       <Field label="Type of Panchkarma" required value={draft.name} onChange={v => update('name',v)}/>
       <Field label="Duration (include unit, e.g. minutes or days)" value={draft.duration} onChange={v => update('duration',v)}/>
       <Field label="Dose (include unit)" value={draft.dose} onChange={v => update('dose',v)}/>
@@ -123,9 +175,10 @@ export function PanchakarmaPage() {
       <div className="field-block"><Field label="Earlier paid amount" type="number" min="0" step="0.01" value={draft.openingPaidAmount} onChange={v => update('openingPaidAmount',v)}/><button type="button" className="pill" onClick={() => update('openingPaidAmount', 0)}>Clear earlier amount</button></div>
       <div className="field-block"><span>Already paid (automatic)</span><strong>{money(enrollmentBalance(draft,live.payments).received)}</strong></div>
       <Field label="Add payment this visit" type="number" min="0" step="0.01" value={draft.newPayment} onChange={v => update('newPayment',v)}/>
+      <Field label="Payment mode" value={draft.paymentMode} options={paymentModes} required={Number(draft.newPayment) > 0} onChange={v => update('paymentMode',v)}/>
       <Field label="Payment date" type="date" value={draft.paymentDate} onChange={v => update('paymentDate',v)}/>
       <div className="field-block"><span>Pending amount (automatic)</span><strong>{money(Math.max(0, Number(draft.fee || 0) - enrollmentBalance(draft,live.payments).received - Number(draft.newPayment || 0)))}</strong></div>
-      {(draft.paymentEntries || []).length > 0 && <div className="care-full"><h3>Payment history</h3>{draft.paymentEntries.map((entry, index) => <p key={entry.id}>{dateLabel(entry.date)} · {money(entry.amount)} <button type="button" className="pill" onClick={() => update('paymentEntries', draft.paymentEntries.filter((_, i) => i !== index))}>Remove payment</button></p>)}</div>}
+      {(draft.paymentEntries || []).length > 0 && <div className="care-full"><h3>Payment history</h3>{draft.paymentEntries.map((entry, index) => <p key={entry.id}>{paymentLabel(entry)} <button type="button" className="pill" onClick={() => update('paymentEntries', draft.paymentEntries.filter((_, i) => i !== index))}>Remove payment</button></p>)}</div>}
       <Field label="Installment date" type="date" value={draft.installmentDate} onChange={v => update('installmentDate',v)}/>
       </fieldset>
       <Field label="Feedback taken?" value={draft.feedbackTaken} onChange={v => update('feedbackTaken',v)} options={completionOptions}/>
