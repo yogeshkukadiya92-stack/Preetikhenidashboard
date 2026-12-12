@@ -59,12 +59,13 @@ export function PanchakarmaPage() {
     setError('');
     setMessage('');
     const days = row ? (row.treatmentDays || state.sessions.filter(s => s.enrollmentId === row.id).sort((a,b) => a.date.localeCompare(b.date)).map(s => ({ date: s.date, staff: s.therapist || '' }))) : [];
+    const today = isoToday();
     setDraft({ doctorName: '', staffName: '', duration: '', dose: '', patientEntryMode: 'existing', patientName: '', patientKey: '', name: '', totalSessions: 1, installmentDate: '', feedbackTaken: '', reviewGiven: '', feedbackBy: '', feedbackDate: '', reviewBy: '', reviewDate: '', ...row,
       fee: row ? (row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row, live.payments).received + Number(row.remainingPayment || 0))) : '',
       openingPaidAmount: row ? enrollmentBalance(row, live.payments).received - (row.paymentEntries || []).reduce((sum, entry) => sum + Number(entry.amount), 0) - live.payments.filter(p => p.careEnrollmentId === row.id).reduce((sum, p) => sum + receivedAmount(p), 0) : 0,
-      newPayment: '', paymentMode: '', paymentDate: isoToday(),
-      treatmentDays: logVisit && days.length < Number(row.totalSessions) && !days.some(day => day.date === isoToday())
-        ? [...days, { date: isoToday(), staff: row.staffName || '' }]
+      newPayment: '', paymentMode: '', paymentDate: today,
+      treatmentDays: logVisit && !days.some(day => day.date === today)
+        ? [...days, { date: today, staff: row.staffName || '' }]
         : days });
   };
   const remove = row => {
@@ -100,7 +101,6 @@ export function PanchakarmaPage() {
       setError(directEntry ? 'Enter the patient name.' : 'Select a patient name.'); return;
     }
     if (!draft.name.trim() || !Number.isInteger(Number(draft.totalSessions)) || Number(draft.totalSessions) < 1) { setError('Enter the type of Panchkarma and total days suggested by doctor.'); return; }
-    if (draft.treatmentDays.length > Number(draft.totalSessions)) { setError('Total days cannot be fewer than the day entries.'); return; }
     if (draft.treatmentDays.some(d => !d.date)) { setError('Enter a date for each day.'); return; }
     if (draft.fee === '' || !Number.isFinite(Number(draft.fee)) || Number(draft.fee) < 0) { setError('Enter a valid total service amount.'); return; }
     if (!Number.isFinite(Number(draft.openingPaidAmount)) || Number(draft.openingPaidAmount) < 0) { setError('Enter a valid earlier paid amount.'); return; }
@@ -170,7 +170,10 @@ export function PanchakarmaPage() {
         <Field label={`Day ${i+1} date`} type="date" required value={day.date} onChange={v => update('treatmentDays',draft.treatmentDays.map((d,j) => j===i ? {...d,date:v} : d))}/>
         <Field label={`Day ${i+1} process done by (staff name)`} value={day.staff} onChange={v => update('treatmentDays',draft.treatmentDays.map((d,j) => j===i ? {...d,staff:v} : d))}/>
         <button type="button" className="pill" onClick={() => update('treatmentDays',draft.treatmentDays.filter((_,j) => j!==i))}>Remove day {i+1}</button>
-      </div>)}<button type="button" className="pill" disabled={draft.treatmentDays.length >= Number(draft.totalSessions)} onClick={() => update('treatmentDays',[...draft.treatmentDays,{date:'',staff:''}])}>+ Add day</button></div>
+      </div>)}<button type="button" className="pill" onClick={() => setDraft(current => ({
+        ...current,
+        treatmentDays: [...current.treatmentDays, { date: '', staff: '' }],
+      }))}>+ Add day</button></div>
       <Field label="Total service amount" type="number" min="0" step="0.01" required value={draft.fee} onChange={v => update('fee',v)}/>
       <div className="field-block"><Field label="Earlier paid amount" type="number" min="0" step="0.01" value={draft.openingPaidAmount} onChange={v => update('openingPaidAmount',v)}/><button type="button" className="pill" onClick={() => update('openingPaidAmount', 0)}>Clear earlier amount</button></div>
       <div className="field-block"><span>Already paid (automatic)</span><strong>{money(enrollmentBalance(draft,live.payments).received)}</strong></div>

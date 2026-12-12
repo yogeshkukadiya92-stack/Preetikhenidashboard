@@ -10,7 +10,7 @@ import { useBranch } from '../context/BranchContext.jsx';
 import { loadAllLocalResponses, loadForms } from '../data/formStore.js';
 import { services as defaultServiceNames } from '../data/appConfig.js';
 import { loadServiceCatalog, serviceNames } from '../data/serviceCatalog.js';
-import { appointmentVisitId, removeAppointmentFromJourneys } from '../data/appointmentJourney.js';
+import { appointmentVisitId, matchesAppointmentSlot, removeAppointmentFromJourneys } from '../data/appointmentJourney.js';
 import momsPathshalaLogo from '../assets/print/moms-pathshala.jpg';
 import shreeAyurvedLogo from '../assets/print/shree-ayurved.png';
 
@@ -1319,6 +1319,9 @@ export function ClientJourneyPage() {
     .sort((left, right) => `${left.visitDate} ${left.appointmentData.time}`.localeCompare(`${right.visitDate} ${right.appointmentData.time}`));
   const journeyVisits = [...savedJourneyVisits, ...appointmentVisits]
     .sort((left, right) => `${left.visitDate} ${left.appointmentData?.time ?? ''}`.localeCompare(`${right.visitDate} ${right.appointmentData?.time ?? ''}`));
+  const existingReturningVisit = stageModal === 'returning-visit'
+    ? [...savedJourneyVisits, ...appointmentVisits].find((visit) => matchesAppointmentSlot(visit, appointmentForm))
+    : undefined;
   const savedActiveVisit = savedJourneyVisits.find((visit) => visit.id === patientJourneyRecord.activeVisitId);
   const latestAppointmentVisit = appointmentVisits.at(-1);
   const appointmentIsNewestVisit = latestAppointmentVisit && (
@@ -2242,13 +2245,20 @@ export function ClientJourneyPage() {
 
   const openReturningVisit = () => {
     if (!selectedClient || !selectedClientRecord) return;
+    const slot = currentSlot();
+    const todayFollowups = journeyVisits.filter((visit) => {
+      const data = visit.appointmentData;
+      return matchesAppointmentSlot(visit, { date: slot.date, time: data?.time, type: 'Follow-up' });
+    });
+    const bookedFollowup = todayFollowups.length === 1 ? todayFollowups[0].appointmentData : null;
     const previousAppointments = normalizeAppointments(appointments)
       .filter((row) => String(row[0] ?? '').toLowerCase() === selectedClient.toLowerCase())
       .sort((a, b) => `${b[2] ?? ''} ${b[3] ?? ''}`.localeCompare(`${a[2] ?? ''} ${a[3] ?? ''}`));
     setAppointmentForm({
       mobile: clientMobile(selectedClientRecord),
-      ...currentSlot(),
-      type: previousAppointments[0]?.[4] || 'Consultation',
+      ...slot,
+      time: bookedFollowup?.time?.slice(0, 5) ?? slot.time,
+      type: bookedFollowup?.type ?? (previousAppointments[0]?.[4] || 'Consultation'),
       status: 'Checked-in',
     });
     setStageModal('returning-visit');
@@ -2391,6 +2401,11 @@ export function ClientJourneyPage() {
 
   const saveAppointment = () => {
     if (!appointmentForm.date || !appointmentForm.time) return;
+    if (existingReturningVisit) {
+      setSelectedVisitId(existingReturningVisit.id);
+      setStageModal('');
+      return;
+    }
     const current = normalizeAppointments(loadValue(appointmentsKey, []));
     const row = [selectedClient, appointmentForm.mobile, appointmentForm.date, appointmentForm.time, appointmentForm.type, appointmentForm.status];
     const previous = stageModal === 'appointment' && journey.appointmentData;
@@ -3370,7 +3385,7 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
 
       {stageModal === 'appointment' && <JourneyModal title="Add Appointment" client={selectedClient} onClose={() => setStageModal('')} onSave={saveAppointment} saveLabel="Save Appointment"><div className="quick-preset-row"><button className="pill" type="button" onClick={() => setAppointmentPreset('now')}>Walk-in now</button><button className="pill" type="button" onClick={() => setAppointmentPreset('today')}>Today</button><button className="pill" type="button" onClick={() => setAppointmentPreset('tomorrow')}>Tomorrow</button><button className="pill" type="button" onClick={() => setAppointmentPreset('week')}>After 7 days</button><button className="pill" type="button" onClick={() => setAppointmentPreset('month')}>After 30 days</button></div><label className="field-block"><span>Mobile</span><input className="lead-input" type="tel" value={appointmentForm.mobile} onChange={(event) => setAppointmentForm((value) => ({ ...value, mobile: event.target.value }))} /></label><label className="field-block"><span>Date</span><input className="lead-input" type="date" value={appointmentForm.date} onChange={(event) => setAppointmentForm((value) => ({ ...value, date: event.target.value }))} /></label><label className="field-block"><span>Time</span><input className="lead-input" type="time" value={appointmentForm.time} onChange={(event) => setAppointmentForm((value) => ({ ...value, time: event.target.value }))} /></label><label className="field-block"><span>Type</span><select className="lead-input" value={appointmentForm.type} onChange={(event) => setAppointmentForm((value) => ({ ...value, type: event.target.value }))}>{serviceOptions.map((option) => <option key={option}>{option}</option>)}</select></label><label className="field-block"><span>Status</span><select className="lead-input" value={appointmentForm.status} onChange={(event) => setAppointmentForm((value) => ({ ...value, status: event.target.value }))}><option>Pending</option><option>Confirmed</option><option>Checked-in</option><option>Cancelled</option></select></label></JourneyModal>}
 
-      {stageModal === 'returning-visit' && <JourneyModal title="New Visit for Existing Patient" client={selectedClient} onClose={() => setStageModal('')} onSave={saveAppointment} saveLabel="Add Visit & Check In"><div className="returning-patient-summary full-field"><span><strong>{clientId(selectedClientRecord) || 'Saved patient'}</strong> Patient ID</span><span><strong>{clientMobile(selectedClientRecord) || 'Not saved'}</strong> Mobile</span><span><strong>Auto-filled</strong> Saved profile linked</span></div><div className="action-note full-field"><strong>Existing patient selected.</strong> This creates a new visit while keeping all previous journey, treatment, form, and payment records linked.</div><label className="field-block"><span>Mobile</span><input className="lead-input" type="tel" value={appointmentForm.mobile} onChange={(event) => setAppointmentForm((value) => ({ ...value, mobile: event.target.value }))} /></label><label className="field-block"><span>Visit Date</span><input className="lead-input" type="date" value={appointmentForm.date} onChange={(event) => setAppointmentForm((value) => ({ ...value, date: event.target.value }))} /></label><label className="field-block"><span>Visit Time</span><input className="lead-input" type="time" value={appointmentForm.time} onChange={(event) => setAppointmentForm((value) => ({ ...value, time: event.target.value }))} /></label><label className="field-block"><span>Service</span><select className="lead-input" value={appointmentForm.type} onChange={(event) => setAppointmentForm((value) => ({ ...value, type: event.target.value }))}>{serviceOptions.map((option) => <option key={option}>{option}</option>)}</select></label><label className="field-block"><span>Status</span><select className="lead-input" value={appointmentForm.status} onChange={(event) => setAppointmentForm((value) => ({ ...value, status: event.target.value }))}><option>Checked-in</option><option>Confirmed</option><option>Pending</option></select></label></JourneyModal>}
+      {stageModal === 'returning-visit' && <JourneyModal title="New Visit for Existing Patient" client={selectedClient} onClose={() => setStageModal('')} onSave={saveAppointment} saveLabel={existingReturningVisit ? "Open Existing Visit" : "Add Visit & Check In"}><div className="returning-patient-summary full-field"><span><strong>{clientId(selectedClientRecord) || 'Saved patient'}</strong> Patient ID</span><span><strong>{clientMobile(selectedClientRecord) || 'Not saved'}</strong> Mobile</span><span><strong>Auto-filled</strong> Saved profile linked</span></div><div className="action-note full-field">{existingReturningVisit ? <><strong>Appointment already exists.</strong> Open it to continue the visit.</> : <><strong>Existing patient selected.</strong> Previous journey, treatment, form, and payment records stay linked to the patient.</>}</div><label className="field-block"><span>Mobile</span><input className="lead-input" type="tel" value={appointmentForm.mobile} onChange={(event) => setAppointmentForm((value) => ({ ...value, mobile: event.target.value }))} /></label><label className="field-block"><span>Visit Date</span><input className="lead-input" type="date" value={appointmentForm.date} onChange={(event) => setAppointmentForm((value) => ({ ...value, date: event.target.value }))} /></label><label className="field-block"><span>Visit Time</span><input className="lead-input" type="time" value={appointmentForm.time} onChange={(event) => setAppointmentForm((value) => ({ ...value, time: event.target.value }))} /></label><label className="field-block"><span>Service</span><select className="lead-input" value={appointmentForm.type} onChange={(event) => setAppointmentForm((value) => ({ ...value, type: event.target.value }))}>{serviceOptions.map((option) => <option key={option}>{option}</option>)}</select></label><label className="field-block"><span>Status</span><select className="lead-input" value={appointmentForm.status} onChange={(event) => setAppointmentForm((value) => ({ ...value, status: event.target.value }))}><option>Checked-in</option><option>Confirmed</option><option>Pending</option></select></label></JourneyModal>}
 
       {stageModal === 'forms' && <JourneyModal title="Required Form" client={selectedClient} onClose={() => setStageModal('')} onSave={saveRequiredForm} saveLabel={matchedFormResponses.length ? 'Mark Form Received' : 'Waiting for Submission'} saveDisabled={!matchedFormResponses.length}><label className="field-block"><span>Form</span><select className="lead-input" value={requiredForm} onChange={(event) => setRequiredForm(event.target.value)}>{formOptions.length ? formOptions.map((form) => <option key={form.id || form.slug || formTitle(form)} value={formTitle(form)}>{formTitle(form)}</option>) : <option value="">No forms created yet</option>}</select></label><div className="action-note"><strong>{matchedFormResponses.length ? `${matchedFormResponses.length} response(s) found` : 'Submission not found'}</strong>{matchedFormResponses.length ? ' Mobile number matched with submitted form responses below.' : ' Ask the patient to submit any created form using the same mobile number saved in the patient profile.'}</div><div className="matched-response-list full-field">{matchedFormResponses.length ? matchedFormResponses.map(({ response, form }) => <div className="matched-response-card" key={response.id}><div><strong>{response.formTitle || formTitle(form) || 'Submitted Form'}</strong><span>{formatResponseDate(response.submittedAt)}</span></div>{responsePreview(response, form).map(([label, value]) => <p key={`${response.id}-${label}`}><b>{label}:</b> {value}</p>)}</div>) : <div className="empty-state compact-empty"><strong>No matched response yet.</strong><p>Patient mobile: {selectedClientPhone || 'not saved'}</p></div>}</div></JourneyModal>}
 

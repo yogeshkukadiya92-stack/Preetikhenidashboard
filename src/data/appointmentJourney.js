@@ -4,6 +4,15 @@ export function appointmentVisitId(row) {
   return `appointment-${row.slice(0, 5).map((value) => encodeURIComponent(clean(value))).join('-')}`;
 }
 
+export function matchesAppointmentSlot(visit, appointment) {
+  const data = visit.appointmentData;
+  return !!data && !!appointment.date && !!appointment.time
+    && clean(data.status) !== 'cancelled'
+    && clean(data.date || visit.visitDate).slice(0, 10) === clean(appointment.date).slice(0, 10)
+    && clean(data.time).slice(0, 5) === clean(appointment.time).slice(0, 5)
+    && clean(data.type) === clean(appointment.type);
+}
+
 // Journey visits may use a generated visit ID or an appointment-derived ID.
 export function removeAppointmentFromJourneys(journeys, row) {
   const next = { ...journeys };
