@@ -1,6 +1,6 @@
 import { clearAuthSession, getAuthSession } from './auth.js';
 
-const originalSetItem = window.Storage.prototype.setItem;
+const originalSetItem = globalThis.window?.Storage.prototype.setItem;
 let syncInstalled = false;
 let refreshInstalled = false;
 let syncPausedUntil = 0;
@@ -185,4 +185,35 @@ export function installCloudRefresh() {
     // need live updates subscribe to the storage or cloud-hydrated events.
     hydrateCloudState().catch(() => {});
   }, REFRESH_INTERVAL_MS);
+}
+
+export function treatmentHistory(key) {
+  return request('/api/treatment-history/' + encodeURIComponent(key));
+}
+
+// Keep the modal open until the database confirms this exact change.
+export async function commitTreatment(key, displayed, next) {
+  if (!shouldSync(key) || cloudSyncPaused() || Object.hasOwn(readPending(), key)) {
+    throw new Error('Sync is pending. Keep this form open and try again after reconnecting.');
+  }
+  const raw = window.localStorage.getItem(key);
+  const expected = JSON.parse(raw);
+  const conflict = 'The list changed. Check the latest records before trying again.';
+  if (raw !== null && JSON.stringify(expected) !== JSON.stringify(displayed)) throw new Error(conflict);
+  try {
+    await request('/api/app-state/' + encodeURIComponent(key), {
+      method: 'PUT',
+      body: JSON.stringify({ value: next, expected, fallback: raw === null ? displayed : undefined }),
+    });
+  } catch (error) {
+    if (error.message.includes('(409)')) throw new Error(conflict);
+    throw new Error('Save could not be confirmed. Check your connection and the list before retrying.');
+  }
+  localRevisions.set(key, (localRevisions.get(key) ?? 0) + 1);
+  try {
+    originalSetItem.call(window.localStorage, key, JSON.stringify(next));
+  } catch {
+    throw new Error('Saved on the server. Browser storage is full. Free space and reload before editing again.');
+  }
+  window.dispatchEvent(new Event('storage'));
 }

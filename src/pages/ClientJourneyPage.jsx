@@ -1,3 +1,4 @@
+import { commitTreatment } from '../data/cloudStore.js';
 import Installments, { missingInstallmentDate } from '../components/Installments.jsx';
 import { collectReports, combineInvestigation, INVESTIGATION_REPORTS } from '../data/investigationReports.js';
 import { sortMeals } from '../data/sortMeals.js';
@@ -1075,6 +1076,7 @@ export function ClientJourneyPage() {
   const [treatmentSections, setTreatmentSections] = useState(() => [
     { id: 't-1', service: defaultService, goal: '', duration: '30 days', status: 'Active', medicines: [{ medicine: '', dose: '', timing: '' }] }
   ]);
+  const [savingTreatment, setSavingTreatment] = useState(false);
   const [treatmentSaveError, setTreatmentSaveError] = useState('');
   const [medicineCatalogRevision, setMedicineCatalogRevision] = useState(0);
   const [paymentForm, setPaymentForm] = useState({ invoice: '', amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
@@ -1175,10 +1177,6 @@ export function ClientJourneyPage() {
   useEffect(() => {
     window.localStorage.setItem(consultationTemplatesKey, JSON.stringify(consultationTemplates));
   }, [consultationTemplates, consultationTemplatesKey]);
-
-  useEffect(() => {
-    window.localStorage.setItem(treatmentTemplatesKey, JSON.stringify(treatmentTemplates));
-  }, [treatmentTemplates, treatmentTemplatesKey]);
 
   useEffect(() => {
     window.localStorage.setItem(clinicalPrintTemplatesKey, JSON.stringify(clinicalPrintTemplates));
@@ -2110,7 +2108,7 @@ export function ClientJourneyPage() {
     applyTreatmentData(template);
   };
 
-  const saveTreatmentTemplate = () => {
+  const saveTreatmentTemplate = async () => {
     const name = treatmentTemplateName.trim();
     if (!name) return;
     const primary = treatmentSections[0] || {};
@@ -2126,20 +2124,31 @@ export function ClientJourneyPage() {
       medicines,
       updatedAt: new Date().toISOString(),
     };
-    setTreatmentTemplates((current) => {
-      const existingIndex = current.findIndex((item) => String(item.name ?? '').toLowerCase() === name.toLowerCase());
-      if (existingIndex < 0) return [template, ...current];
-      return current.map((item, index) => index === existingIndex ? template : item);
-    });
+    const existingIndex = treatmentTemplates.findIndex((item) => String(item.name ?? '').toLowerCase() === name.toLowerCase());
+    const nextTemplates = existingIndex < 0 ? [template, ...treatmentTemplates] : treatmentTemplates.map((item, index) => index === existingIndex ? template : item);
+    try {
+      await commitTreatment(treatmentTemplatesKey, treatmentTemplates, nextTemplates);
+      setTreatmentTemplates(nextTemplates);
+    } catch (error) {
+      setTreatmentSaveError(error.message);
+      return;
+    }
     setSelectedTreatmentTemplate('');
   };
 
-  const deleteTreatmentTemplate = () => {
+  const deleteTreatmentTemplate = async () => {
     if (selectedTreatmentTemplate === '') return;
     const index = Number(selectedTreatmentTemplate);
     const template = treatmentTemplates[index];
     if (!template || !window.confirm(`Delete "${template.name}" treatment template?`)) return;
-    setTreatmentTemplates((current) => current.filter((_, templateIndex) => templateIndex !== index));
+    const nextTemplates = treatmentTemplates.filter((_, templateIndex) => templateIndex !== index);
+    try {
+      await commitTreatment(treatmentTemplatesKey, treatmentTemplates, nextTemplates);
+      setTreatmentTemplates(nextTemplates);
+    } catch (error) {
+      setTreatmentSaveError(error.message);
+      return;
+    }
     setSelectedTreatmentTemplate('');
     setTreatmentTemplateName('');
   };
@@ -2468,8 +2477,7 @@ export function ClientJourneyPage() {
     setStageModal('');
   };
 
-  const saveTreatment = () => {
-    const current = loadValue(operationsKey, {});
+  const saveTreatment = async () => {
     const cleanedSections = treatmentSections.map((sec) => {
       const validMedicines = (sec.medicines || [])
         .map((row) => ({
@@ -2509,10 +2517,8 @@ export function ClientJourneyPage() {
       timing: allMedicines.map((m) => m.timing).join(', '),
     };
 
-    const existingRows = Array.isArray(current.treatments) ? current.treatments : [];
-    const nextRows = existingRows.filter((savedRow) => !(
-      Array.isArray(savedRow) && savedRow[0] === selectedClient
-    ));
+    const link = activeVisitId ? JSON.stringify([clientId(selectedClientRecord) || selectedClient, activeVisitId]) : null;
+    const belongsToVisit = row => link && row[8]?.treatmentVisit === link;
     const newClientRows = cleanedSections.map((sec) => [
       selectedClient,
       sec.service,
@@ -2522,9 +2528,30 @@ export function ClientJourneyPage() {
       sec.goal,
       sec.duration,
       sec.status,
+      ...(link ? [{ treatmentVisit: link }] : []),
     ]);
 
-    window.localStorage.setItem(operationsKey, JSON.stringify({ ...current, treatments: [...newClientRows, ...nextRows] }));
+    // Keep independent plans for the same patient. A visit must never
+    // remove another plan just because the patient name matches.
+    const plansKey = branchKey('Treatment Plans:rows:v2');
+    const plans = loadValue(plansKey, currentBranch === 'Main Branch' ? loadValue('ayurflow:Treatment Plans:rows:v2', []) : []);
+    const visitPlans = newClientRows.map(([client, service, medicine, dose, timing, goal, duration, status, ...metadata]) =>
+      [client, service, goal, duration, medicine, dose, timing, status, ...metadata]);
+    const remainingPlans = plans.filter(row => !belongsToVisit(row));
+    const additions = visitPlans.filter(row => !remainingPlans.some(plan => JSON.stringify(plan) === JSON.stringify(row)));
+    setSavingTreatment(true);
+    try {
+      await commitTreatment(plansKey, plans, [...additions, ...remainingPlans]);
+      const current = loadValue(operationsKey, {});
+      const existingRows = Array.isArray(current.treatments) ? current.treatments.filter(row => !belongsToVisit(row)) : [];
+      const extraRows = newClientRows.filter(row => !existingRows.some(old => JSON.stringify(old) === JSON.stringify(row)));
+      window.localStorage.setItem(operationsKey, JSON.stringify({ ...current, treatments: [...extraRows, ...existingRows] }));
+    } catch (error) {
+      setTreatmentSaveError(error.message);
+      return;
+    } finally {
+      setSavingTreatment(false);
+    }
     updateJourney({ treatment: true, treatmentData, treatmentAt: new Date().toISOString() });
     setStageModal('');
   };
@@ -3393,7 +3420,8 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
         <JourneyModal
           title={journey.treatment ? 'Edit Treatment Plan' : 'Add Treatment Plan'}
           client={selectedClient}
-          onClose={() => setStageModal('')}
+          onClose={() => !savingTreatment && setStageModal('')}
+          saveDisabled={savingTreatment}
           onSave={saveTreatment}
           saveLabel={journey.treatment ? 'Update Treatment' : 'Save Treatment'}
           shellClassName="treatment-modal"

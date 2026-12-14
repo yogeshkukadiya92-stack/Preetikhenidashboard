@@ -1,3 +1,4 @@
+import { isTreatmentKey, saveTreatments } from './treatmentHistory.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +51,10 @@ async function ensureSchema() {
       primary key (branch, key)
     )
   `);
+  await db.query(`CREATE TABLE IF NOT EXISTS treatment_history (
+    id bigserial PRIMARY KEY, branch text NOT NULL, key text NOT NULL,
+    entry jsonb NOT NULL, archived_at timestamptz NOT NULL DEFAULT now()
+  )`);
   await db.query(`create table if not exists auth_sessions (
     token_hash text primary key,
     email text not null,
@@ -332,6 +337,17 @@ app.get('/api/app-state', requireIdentity, asyncHandler(async (request, response
   response.json(result.rows.filter((row) => mayAccessKey(request.identity, row.key)));
 }));
 
+app.get('/api/treatment-history/:key', requireIdentity, asyncHandler(async (request, response) => {
+  const key = request.params.key;
+  if (!isTreatmentKey(key) || !mayAccessKey(request.identity, key, true)) return response.sendStatus(403);
+  const db = getPool();
+  if (!db) return response.sendStatus(503);
+  const result = await db.query(
+    'SELECT id, entry, archived_at FROM treatment_history WHERE branch=$1 AND key=$2 ORDER BY id DESC',
+    [WORKSPACE_BRANCH, key]);
+  response.set('Cache-Control', 'no-store').json(result.rows);
+}));
+
 app.put('/api/app-state/:key', requireIdentity, asyncHandler(async (request, response) => {
   const db = getPool();
   if (!db) return response.status(503).json({ error: 'PostgreSQL is not configured.' });
@@ -350,6 +366,12 @@ app.put('/api/app-state/:key', requireIdentity, asyncHandler(async (request, res
     return response.status(result.rowCount ? 204 : 409).end();
   }
 
+  if (isTreatmentKey(key)) {
+    const { expected, fallback } = request.body;
+    if (!Array.isArray(value) || (fallback !== undefined && !Array.isArray(fallback))) return response.sendStatus(400);
+    const saved = await saveTreatments(db, WORKSPACE_BRANCH, key, value, expected, fallback);
+    return response.status(saved ? 204 : 409).end();
+  }
   await db.query(
     `insert into app_state (branch, key, value, updated_at)
      values ($1, $2, $3::jsonb, now())

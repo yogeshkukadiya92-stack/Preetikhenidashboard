@@ -1,3 +1,4 @@
+import { commitTreatment, treatmentHistory } from '../data/cloudStore.js';
 import Installments, { missingInstallmentDate } from '../components/Installments.jsx';
 import { sortMeals } from '../data/sortMeals.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -317,12 +318,12 @@ function patientDisplayText(text) {
 
 function treatmentPlanToOperationRow(row) {
   if (!Array.isArray(row)) return [];
-  return [row[0] ?? '', row[1] ?? '', row[4] ?? '', row[5] ?? '', row[6] ?? '', row[2] ?? '', row[3] ?? '', row[7] ?? ''];
+  return [row[0] ?? '', row[1] ?? '', row[4] ?? '', row[5] ?? '', row[6] ?? '', row[2] ?? '', row[3] ?? '', row[7] ?? '', ...row.slice(8)];
 }
 
 function operationRowToTreatmentPlan(row) {
   if (!Array.isArray(row)) return [];
-  return [row[0] ?? '', row[1] ?? '', row[5] ?? '', row[6] ?? '', row[2] ?? '', row[3] ?? '', row[4] ?? '', row[7] ?? ''];
+  return [row[0] ?? '', row[1] ?? '', row[5] ?? '', row[6] ?? '', row[2] ?? '', row[3] ?? '', row[4] ?? '', row[7] ?? '', ...row.slice(8)];
 }
 
 function mergeUniqueRows(...rowGroups) {
@@ -1943,16 +1944,6 @@ function ClientProfile({ client, onBack }) {
     const savedPayments = loadSavedArray(paymentsStorageKey, isMainBranch ? loadSavedArray('ayurflow:ayurflow-payments:rows:v3', []) : []);
     return { invoice: nextInvoiceNumber(savedPayments), amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paymentMode: 'Cash', paidOn: new Date().toISOString().slice(0, 10) };
   });
-  const hasMountedTreatmentTemplates = useRef(false);
-
-  useEffect(() => {
-    if (!hasMountedTreatmentTemplates.current) {
-      hasMountedTreatmentTemplates.current = true;
-      return;
-    }
-    window.localStorage.setItem(treatmentTemplatesKey, JSON.stringify(treatTemplates));
-  }, [treatTemplates, treatmentTemplatesKey]);
-
   const applyTreatmentTemplate = (indexValue) => {
     setSelectedTemplate(indexValue);
     if (indexValue === '') return;
@@ -2005,21 +1996,33 @@ function ClientProfile({ client, onBack }) {
     syncTreatmentMedicines(nextRows.length ? nextRows : [{ medicine: '', dose: '', timing: '' }]);
   };
 
-  const saveTreatmentTemplate = () => {
+  const saveTreatmentTemplate = async () => {
     const name = templateName.trim();
     if (!name) return;
     const template = { name, ...treatForm, updatedAt: new Date().toISOString() };
-    setTreatTemplates((current) => {
-      const existingIndex = current.findIndex((item) => item.name?.toLowerCase() === name.toLowerCase());
-      if (existingIndex === -1) return [...current, template];
-      return current.map((item, index) => index === existingIndex ? template : item);
-    });
+    const existingIndex = treatTemplates.findIndex((item) => item.name?.toLowerCase() === name.toLowerCase());
+    const nextTemplates = existingIndex < 0 ? [template, ...treatTemplates] : treatTemplates.map((item, index) => index === existingIndex ? template : item);
+    try {
+      await commitTreatment(treatmentTemplatesKey, treatTemplates, nextTemplates);
+      setTreatTemplates(nextTemplates);
+    } catch (error) {
+      setTreatError(error.message);
+      return;
+    }
     setSelectedTemplate('');
   };
 
-  const deleteTreatmentTemplate = () => {
+  const deleteTreatmentTemplate = async () => {
     if (selectedTemplate === '') return;
-    setTreatTemplates((current) => current.filter((_, index) => index !== Number(selectedTemplate)));
+    if (!window.confirm('Move this template to Treatment Plans → Recovery?')) return;
+    const nextTemplates = treatTemplates.filter((_, index) => index !== Number(selectedTemplate));
+    try {
+      await commitTreatment(treatmentTemplatesKey, treatTemplates, nextTemplates);
+      setTreatTemplates(nextTemplates);
+    } catch (error) {
+      setTreatError(error.message);
+      return;
+    }
     setSelectedTemplate('');
     setTemplateName('');
   };
@@ -2039,7 +2042,7 @@ function ClientProfile({ client, onBack }) {
     return saved.map(normalizePaymentRecord).filter((row) => String(row.client ?? '').toLowerCase().includes(clientName.toLowerCase()));
   }, [clientName, isMainBranch, paymentsStorageKey, refreshKey]);
 
-  const saveTreatment = () => {
+  const saveTreatment = async () => {
     const selectedRows = treatMedicineRows.filter((row) => row.medicine.trim());
     const invalidMedicine = selectedRows.find((row) => !medicineCatalog.some((item) => item.Medicine.toLowerCase() === row.medicine.toLowerCase()));
     if (!selectedRows.length) {
@@ -2051,7 +2054,12 @@ function ClientProfile({ client, onBack }) {
       return;
     }
     const current = loadSavedArray(treatmentPlansStorageKey, isMainBranch ? loadSavedArray('ayurflow:Treatment Plans:rows:v2', []) : []);
-    window.localStorage.setItem(treatmentPlansStorageKey, JSON.stringify([[clientName, treatForm.service, treatForm.goal, treatForm.duration, treatForm.medicine, treatForm.dose, treatForm.timing, treatForm.status], ...current]));
+    try {
+      await commitTreatment(treatmentPlansStorageKey, current, [[clientName, treatForm.service, treatForm.goal, treatForm.duration, treatForm.medicine, treatForm.dose, treatForm.timing, treatForm.status], ...current]);
+    } catch (error) {
+      setTreatError(error.message);
+      return;
+    }
     if (nextAppointment.enabled && nextAppointment.date && nextAppointment.time) {
       const appointments = loadSavedArray(appointmentsStorageKey, []);
       const appointment = [clientName, nextAppointment.mobile, nextAppointment.date, nextAppointment.time, treatForm.service, nextAppointment.status];
@@ -3107,35 +3115,47 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
   const frequencyOptions = ['Daily', 'Alternate Day', 'Weekly', 'SOS'];
 
   useEffect(() => {
+    if (title !== 'Operations') return;
+    const syncSharedTreatments = event => {
+      if (event.key !== treatmentPlansKey || !event.newValue) return;
+      const shared = loadSavedArray(treatmentPlansKey, []).map(treatmentPlanToOperationRow);
+      const previous = JSON.parse(event.oldValue || '[]').map(treatmentPlanToOperationRow);
+      setRowsByTab(current => ({
+        ...current,
+        treatments: mergeUniqueRows(shared, (current.treatments || []).filter(row =>
+          !previous.some(item => JSON.stringify(row) === JSON.stringify(item)))),
+      }));
+    };
+    window.addEventListener('storage', syncSharedTreatments);
+    return () => window.removeEventListener('storage', syncSharedTreatments);
+  }, [title, treatmentPlansKey]);
+
+  const saveOperationTreatments = async (rows, original) => {
+    const plans = loadSavedArray(treatmentPlansKey, isMainBranch ? loadSavedArray(TREATMENT_PLANS_KEY, []) : []);
+    const next = [...plans];
+    if (original) {
+      const index = next.findIndex(item => JSON.stringify(item) === JSON.stringify(operationRowToTreatmentPlan(original)));
+      if (index >= 0) next.splice(index, 1);
+    }
+    try {
+      await commitTreatment(treatmentPlansKey, plans, [...rows.map(operationRowToTreatmentPlan), ...next]);
+      return true;
+    } catch (error) {
+      setMessage(error.message);
+      return false;
+    }
+  };
+
+  useEffect(() => {
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(rowsByTab));
       if (title === 'Operations') {
         window.localStorage.setItem(serviceCatalogStorageKey, JSON.stringify(rowsByTab.services ?? []));
-        const sharedTreatments = (rowsByTab.treatments ?? []).map(operationRowToTreatmentPlan);
-        window.localStorage.setItem(treatmentPlansKey, JSON.stringify(sharedTreatments));
       }
     } catch {
       setMessage('Local browser storage is full or blocked.');
     }
   }, [rowsByTab, serviceCatalogStorageKey, storageKey, title, treatmentPlansKey]);
-
-  useEffect(() => {
-    if (title !== 'Operations') return undefined;
-    const syncSharedTreatments = (event) => {
-      if (event.key !== treatmentPlansKey || !event.newValue) return;
-      try {
-        const sharedTreatments = JSON.parse(event.newValue).map(treatmentPlanToOperationRow);
-        setRowsByTab((current) => ({
-          ...current,
-          treatments: mergeUniqueRows(sharedTreatments, current.treatments ?? []),
-        }));
-      } catch {
-        setMessage('Treatment data could not be synchronized.');
-      }
-    };
-    window.addEventListener('storage', syncSharedTreatments);
-    return () => window.removeEventListener('storage', syncSharedTreatments);
-  }, [title, treatmentPlansKey]);
 
   useEffect(() => {
     if (title !== 'Operations') return undefined;
@@ -3167,14 +3187,6 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
     }
   }, [fixedMedicineByService, fixedMedicineStorageKey]);
 
-  useEffect(() => {
-    if (title !== 'Operations') return;
-    try {
-      window.localStorage.setItem(treatmentTemplatesKey, JSON.stringify(treatmentTemplates));
-    } catch {
-      setMessage('Treatment templates could not be saved.');
-    }
-  }, [title, treatmentTemplates, treatmentTemplatesKey]);
 
   const filteredRows = activeRows.filter((row) => {
     if (!filterText) return true;
@@ -3259,7 +3271,7 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
     setMessage(`${template.name} template applied.`);
   };
 
-  const saveTreatmentTemplateFromRow = (sourceRow) => {
+  const saveTreatmentTemplateFromRow = async (sourceRow) => {
     const name = treatmentTemplateName.trim();
     if (!name) {
       setMessage('Enter a template name before saving.');
@@ -3278,17 +3290,30 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
       status: sourceRow[active.columns.indexOf('Status')] ?? 'Active',
       updatedAt: new Date().toISOString(),
     };
-    setTreatmentTemplates((current) => {
-      const existingIndex = current.findIndex((item) => String(item.name ?? '').toLowerCase() === name.toLowerCase());
-      return existingIndex === -1 ? [template, ...current] : current.map((item, index) => (index === existingIndex ? template : item));
-    });
+    const existingIndex = treatmentTemplates.findIndex((item) => String(item.name ?? '').toLowerCase() === name.toLowerCase());
+    const nextTemplates = existingIndex < 0 ? [template, ...treatmentTemplates] : treatmentTemplates.map((item, index) => index === existingIndex ? template : item);
+    try {
+      await commitTreatment(treatmentTemplatesKey, treatmentTemplates, nextTemplates);
+      setTreatmentTemplates(nextTemplates);
+    } catch (error) {
+      setMessage(error.message);
+      return;
+    }
     setMessage(`${name} template saved.`);
   };
 
-  const deleteSelectedTreatmentTemplate = () => {
+  const deleteSelectedTreatmentTemplate = async () => {
     if (selectedTreatmentTemplate === '') return;
     const template = treatmentTemplates[Number(selectedTreatmentTemplate)];
-    setTreatmentTemplates((current) => current.filter((_, index) => index !== Number(selectedTreatmentTemplate)));
+    if (!window.confirm('Move this template to Treatment Plans → Recovery?')) return;
+    const nextTemplates = treatmentTemplates.filter((_, index) => index !== Number(selectedTreatmentTemplate));
+    try {
+      await commitTreatment(treatmentTemplatesKey, treatmentTemplates, nextTemplates);
+      setTreatmentTemplates(nextTemplates);
+    } catch (error) {
+      setMessage(error.message);
+      return;
+    }
     setSelectedTreatmentTemplate('');
     setTreatmentTemplateName('');
     setMessage(`${template?.name ?? 'Template'} deleted.`);
@@ -3423,7 +3448,7 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
     openAddForActive();
   }, [queryTab, queryAction, activeTab, active.id, activeRows.length, searchParams, setSearchParams]);
 
-  const saveDraft = () => {
+  const saveDraft = async () => {
     if (!draftRow.some((cell) => String(cell ?? '').trim())) {
       setMessage('Please fill at least one field before saving.');
       return;
@@ -3435,6 +3460,7 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
       const nextRow = service && medicines.length
         ? [draftRow[0], draftRow[1], rxSummary(medicines), first.dose, first.timing, draftRow[5], draftRow[6], draftRow[7]]
         : draftRow;
+      if (!await saveOperationTreatments([nextRow])) return;
       setRowsByTab((current) => ({
         ...current,
         [active.id]: [nextRow, ...(current[active.id] ?? activeRows)],
@@ -3453,7 +3479,7 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
     setAddOpen(false);
   };
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (editIndex === null) return;
     if (active.id === 'treatments' && treatmentServiceIndex !== -1 && treatmentMedicineIndex !== -1) {
       const service = String(editRow[treatmentServiceIndex] ?? '').trim();
@@ -3470,6 +3496,7 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
           editRow[6],
           editRow[7],
         ];
+        if (!await saveOperationTreatments([nextRow], activeRows[editIndex])) return;
         setRowsByTab((current) => {
           const next = [...(current[active.id] ?? activeRows)];
           next[editIndex] = nextRow;
@@ -3477,6 +3504,7 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
         });
         setFixedMedicineByService((current) => ({ ...current, [service]: { medicines: medicines.map((item) => item.medicine), dose: first.dose, timing: first.timing, schedule: first.schedule } }));
       } else {
+        if (!await saveOperationTreatments([editRow], activeRows[editIndex])) return;
         setRowsByTab((current) => {
           const next = [...(current[active.id] ?? activeRows)];
           next[editIndex] = editRow;
@@ -3559,8 +3587,9 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
     setMessage(`${normalized.length} record(s) ready to import.`);
   };
 
-  const commitImport = () => {
+  const commitImport = async () => {
     if (!previewRows.length) return;
+    if (active.id === 'treatments' && !await saveOperationTreatments(previewRows)) return;
     setRowsByTab((current) => ({
       ...current,
       [active.id]: [...previewRows, ...(current[active.id] ?? activeRows)],
@@ -4594,7 +4623,7 @@ export function TreatmentPlansPage() {
     loadSavedArray(branchKey('ayurflow-clients:rows:v3'), isMainBranch ? loadSavedArray('ayurflow:ayurflow-clients:rows:v3', clients) : []).map(savedClientName).filter(Boolean)
   );
   const serviceOptions = getSavedServiceNames(branchKey, currentBranch);
-  const [plans, setPlans] = useState(() => loadSavedArray(PLANS_KEY, []));
+  const [plans, setPlans] = useState(() => loadSavedArray(PLANS_KEY, isMainBranch ? loadSavedArray(TREATMENT_PLANS_KEY, []) : []));
   const [templates, setTemplates] = useState(() => loadSavedArray(TEMPLATES_KEY, isMainBranch ? loadSavedArray('ayurflow:treatment-templates:v1', []) : []));
   const [dietPlans, setDietPlans] = useState(() => loadSavedArray(DIET_PLANS_KEY, []));
   const [dietTemplates, setDietTemplates] = useState(() => loadSavedArray(DIET_TEMPLATES_KEY, []));
@@ -4636,25 +4665,71 @@ export function TreatmentPlansPage() {
   const [toastMessage, setToastMessage] = useState('');
   const [dietPdfMessage, setDietPdfMessage] = useState('');
   const [dietWhatsAppUrl, setDietWhatsAppUrl] = useState('');
-  const hasMountedTreatmentPlans = useRef(false);
-  const hasMountedPlanTemplates = useRef(false);
   const hasMountedDietTemplates = useRef(false);
+  const [history, setHistory] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
   useEffect(() => {
-    if (!hasMountedTreatmentPlans.current) {
-      hasMountedTreatmentPlans.current = true;
-      return;
-    }
-    try { window.localStorage.setItem(PLANS_KEY, JSON.stringify(plans)); } catch {}
-  }, [plans]);
+    if (planModal || templateModal || saving) return;
+    const refresh = () => {
+      setPlans(loadSavedArray(PLANS_KEY, isMainBranch ? loadSavedArray(TREATMENT_PLANS_KEY, []) : []));
+      setTemplates(loadSavedArray(TEMPLATES_KEY, isMainBranch ? loadSavedArray('ayurflow:treatment-templates:v1', []) : []));
+    };
+    refresh();
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
+  }, [PLANS_KEY, TEMPLATES_KEY, planModal, templateModal, saving, isMainBranch]);
 
   useEffect(() => {
-    if (!hasMountedPlanTemplates.current) {
-      hasMountedPlanTemplates.current = true;
+    if (activeTab !== 'history') return;
+    let cancelled = false;
+    setLoadingHistory(true);
+    setHistory([]);
+    Promise.all([PLANS_KEY, TEMPLATES_KEY].map(async key =>
+      (await treatmentHistory(key)).map(item => ({ ...item, key }))
+    )).then(groups => {
+      if (!cancelled) setHistory(groups.flat().sort((a, b) => b.id - a.id));
+    }).catch(() => {
+      if (!cancelled) setSaveError('History unavailable. Check your connection and reopen this tab.');
+    }).finally(() => { if (!cancelled) setLoadingHistory(false); });
+    return () => { cancelled = true; };
+  }, [activeTab, PLANS_KEY, TEMPLATES_KEY]);
+
+  const persist = async (key, next, notice) => {
+    if (saving) return false;
+    setSaving(true);
+    setSaveError('');
+    setSaveNotice('');
+    try {
+      await commitTreatment(key, key === PLANS_KEY ? plans : templates, next);
+      setSaveNotice(notice);
+      return true;
+    } catch (error) {
+      setSaveError(error.message);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const restore = async ({ key, entry }) => {
+    const isPlan = key === PLANS_KEY;
+    const current = isPlan ? plans : templates;
+    const duplicate = current.some(item => isPlan
+      ? JSON.stringify(item.slice(0, 8)) === JSON.stringify(entry.slice(0, 8))
+      : item.name.trim().toLowerCase() === entry.name.trim().toLowerCase());
+    if (duplicate) {
+      setSaveNotice('');
+      setSaveError(isPlan ? 'This plan is already present.' : 'Rename the existing template first to keep both versions.');
       return;
     }
-    try { window.localStorage.setItem(TEMPLATES_KEY, JSON.stringify(templates)); } catch {}
-  }, [templates]);
+    if (!window.confirm('Restore as a separate record? Current records will be kept.')) return;
+    const recovered = isPlan && entry[8]?.treatmentVisit ? entry.slice(0, 8) : entry;
+    if (await persist(key, [recovered, ...current], 'Restored successfully.')) setActiveTab(isPlan ? 'plans' : 'templates');
+  };
 
   useEffect(() => {
     if (!hasMountedDietTemplates.current) {
@@ -4668,9 +4743,13 @@ export function TreatmentPlansPage() {
     setPlanForm((f) => ({ ...f, service: template.service, goal: template.goal, duration: template.duration, medicine: template.medicine, dose: template.dose, timing: template.timing }));
   };
 
-  const savePlan = () => {
+  const savePlan = async () => {
+    if (!planForm.client.trim()) return setSaveError('Enter a patient name.');
     const row = [planForm.client, planForm.service, planForm.goal, planForm.duration, planForm.medicine, planForm.dose, planForm.timing, planForm.status];
-    setPlans((current) => editingPlanIndex === null ? [row, ...current] : current.map((r, i) => i === editingPlanIndex ? row : r));
+    if (editingPlanIndex === null && plans.some(item => JSON.stringify(item) === JSON.stringify(row))
+      && !window.confirm('An identical plan already exists. Save another copy?')) return;
+    const next = editingPlanIndex === null ? [row, ...plans] : plans.map((r, i) => i === editingPlanIndex ? [...row, ...r.slice(8)] : r);
+    if (!await persist(PLANS_KEY, next, 'Treatment plan saved.')) return;
     setPlanModal(false);
     setEditingPlanIndex(null);
     setPlanForm(blankPlan);
@@ -4679,10 +4758,10 @@ export function TreatmentPlansPage() {
   const openEditPlan = (row, index) => {
     setPlanForm({ client: row[0] ?? '', service: row[1] ?? '', goal: row[2] ?? '', duration: row[3] ?? '', medicine: row[4] ?? '', dose: row[5] ?? '', timing: row[6] ?? '', status: row[7] ?? row[4] ?? 'Active' });
     setEditingPlanIndex(index);
-    setPlanModal(true);
+    setSaveNotice(''); setSaveError(''); setPlanModal(true);
   };
 
-  const saveTemplate = () => {
+  const saveTemplate = async () => {
     if (!templateForm.name.trim()) return;
     const selectedRows = templateMedicineRows.filter((row) => row.medicine.trim());
     const invalid = selectedRows.find((row) => !medicineCatalog.some((item) => item.Medicine.toLowerCase() === row.medicine.toLowerCase()));
@@ -4694,7 +4773,9 @@ export function TreatmentPlansPage() {
       setTemplateMedicineError(`${invalid.medicine} is not in the Medicines master.`);
       return;
     }
-    setTemplates((current) => editingTemplateIndex === null ? [{ ...templateForm }, ...current] : current.map((t, i) => i === editingTemplateIndex ? { ...templateForm } : t));
+    const template = { ...templateForm, medicines: selectedRows };
+    const next = editingTemplateIndex === null ? [template, ...templates] : templates.map((t, i) => i === editingTemplateIndex ? template : t);
+    if (!await persist(TEMPLATES_KEY, next, 'Template saved.')) return;
     setTemplateModal(false);
     setEditingTemplateIndex(null);
     setTemplateForm(blankTemplate);
@@ -4722,7 +4803,7 @@ export function TreatmentPlansPage() {
   const openNewPlan = () => {
     setPlanForm(blankPlan);
     setEditingPlanIndex(null);
-    setPlanModal(true);
+    setSaveNotice(''); setSaveError(''); setPlanModal(true);
   };
 
   const openNewTemplate = () => {
@@ -4730,12 +4811,12 @@ export function TreatmentPlansPage() {
     setTemplateMedicineRows([{ medicine: '', dose: '', timing: '' }]);
     setTemplateMedicineError('');
     setEditingTemplateIndex(null);
-    setTemplateModal(true);
+    setSaveNotice(''); setSaveError(''); setTemplateModal(true);
   };
 
   const deleteTemplate = (index) => {
     if (!window.confirm('Delete this treatment template?')) return;
-    setTemplates((current) => current.filter((_, itemIndex) => itemIndex !== index));
+    persist(TEMPLATES_KEY, templates.filter((_, i) => i !== index), 'Template moved to Recovery.');
   };
 
   const setDietMeal = (index, field, value) => {
@@ -5130,7 +5211,27 @@ export function TreatmentPlansPage() {
         <button className={`sheet-tab ${activeTab === 'plans' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('plans')}>Treatment Plans</button>
         <button className={`sheet-tab ${activeTab === 'templates' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('templates')}>Templates</button>
         <button className={`sheet-tab ${activeTab === 'diet' ? 'active' : ''}`} type="button" onClick={() => setActiveTab('diet')}>Diet Plans</button>
+        <button className={`sheet-tab ${activeTab === 'history' ? 'active' : ''}`} type="button" onClick={() => { setSaveError(''); setSaveNotice(''); setActiveTab('history'); }}>Recovery</button>
       </div>
+
+      {!planModal && !templateModal && (saveError || saveNotice || saving) &&
+        <div className="action-note" role="status">{saving ? 'Saving…' : saveError || saveNotice}</div>}
+      {activeTab === 'history' && (
+        <Card title="Recovery" subtitle="Deleted plans, templates and previous versions. Restore adds a copy without replacing current records.">
+          {loadingHistory ? <p>Loading history…</p> : !history.length && !saveError && <p>No records to recover yet.</p>}
+          {history.map(item => {
+            const plan = item.key === PLANS_KEY;
+            const row = item.entry;
+            const fields = plan ? row.slice(0, 8) : [row.name, row.service, row.goal, row.duration, row.medicine, row.dose, row.timing];
+            return <div key={item.id} style={{ padding: '14px 0', borderBottom: '1px solid #ddd' }}>
+              <strong>{fields[0]} · {plan ? 'Treatment plan' : 'Template'}</strong>
+              <p>{fields.slice(1).filter(Boolean).join(' · ')}</p>
+              <small>{new Date(item.archived_at).toLocaleString('en-IN')} </small>
+              <button type="button" className="pill" disabled={saving} onClick={() => restore(item)}>Restore</button>
+            </div>;
+          })}
+        </Card>
+      )}
 
       {activeTab === 'plans' && (
         <Card title="Treatment Plans" subtitle="All patient treatment records." action={<div className="card-action-group"><button className="pill primary-action" type="button" onClick={openNewPlan}>+ Add Treatment Plan</button><ActionMenu label="Actions" items={[{ label: 'Add treatment plan', description: 'Create a new patient plan', onClick: openNewPlan }]} /></div>}>
@@ -5143,7 +5244,11 @@ export function TreatmentPlansPage() {
                 <div className="data-row" key={i}>
                   {[row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7] ?? row[4]].map((cell, ci) => <div key={ci}>{cell}</div>)}
                   <div>
-                    <ActionMenu compact label={`Actions for ${row[0] || 'treatment plan'}`} items={[{ label: 'Edit treatment plan', onClick: () => openEditPlan(row, i) }]} />
+                    <ActionMenu compact label={`Actions for ${row[0] || 'treatment plan'}`} items={[{ label: 'Edit treatment plan', onClick: () => openEditPlan(row, i) },
+                      { label: 'Move to Recovery', danger: true, onClick: () => {
+                        if (window.confirm(`Remove the plan for ${row[0]}? You can restore it from Recovery.`))
+                          persist(PLANS_KEY, plans.filter((_, index) => index !== i), 'Plan moved to Recovery.');
+                      } }]} />
                   </div>
                 </div>
               )) : (
@@ -5207,8 +5312,8 @@ export function TreatmentPlansPage() {
                   {[t.name, t.service, t.goal, t.duration, t.medicine, t.dose, t.timing].map((cell, ci) => <div key={ci}>{cell}</div>)}
                   <div>
                     <ActionMenu compact label={`Actions for ${t.name || 'template'}`} items={[
-                      { label: 'Edit template', onClick: () => { const medicines = String(t.medicine ?? '').split(',').map((item) => item.trim()).filter(Boolean); const doses = String(t.dose ?? '').split(',').map((item) => item.trim()); const timings = String(t.timing ?? '').split(',').map((item) => item.trim()); setTemplateMedicineRows(medicines.length ? medicines.map((medicine, index) => ({ medicine, dose: doses[index] ?? '', timing: timings[index] ?? '' })) : [{ medicine: '', dose: '', timing: '' }]); setTemplateForm({ ...t }); setEditingTemplateIndex(i); setTemplateModal(true); } },
-                      { label: 'Delete template', description: 'Permanently remove this preset', danger: true, onClick: () => deleteTemplate(i) },
+                      { label: 'Edit template', onClick: () => { const medicines = String(t.medicine ?? '').split(',').map((item) => item.trim()).filter(Boolean); const doses = String(t.dose ?? '').split(',').map((item) => item.trim()); const timings = String(t.timing ?? '').split(',').map((item) => item.trim()); setTemplateMedicineRows(medicines.length ? medicines.map((medicine, index) => ({ medicine, dose: doses[index] ?? '', timing: timings[index] ?? '' })) : [{ medicine: '', dose: '', timing: '' }]); setTemplateForm({ ...t }); setEditingTemplateIndex(i); setSaveNotice(''); setSaveError(''); setTemplateModal(true); } },
+                      { label: 'Delete template', description: 'Move to Recovery', danger: true, onClick: () => deleteTemplate(i) },
                     ]} />
                   </div>
                 </div>
@@ -5224,11 +5329,11 @@ export function TreatmentPlansPage() {
       )}
 
       {planModal && (
-        <div className="modal-backdrop" role="presentation" onClick={() => setPlanModal(false)}>
+        <div className="modal-backdrop" role="presentation" >
           <div className="modal-shell modal-small" role="dialog" aria-modal="true" aria-label="Treatment Plan" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <div><h2>{editingPlanIndex === null ? 'Add Treatment Plan' : 'Edit Treatment Plan'}</h2><p>Select a template to auto-fill, then adjust as needed.</p></div>
-              <button className="icon-btn" type="button" onClick={() => setPlanModal(false)} aria-label="Close">x</button>
+              <button className="icon-btn" type="button" disabled={saving} onClick={() => setPlanModal(false)} aria-label="Close">x</button>
             </div>
             <div className="modal-body detail-grid">
               {templates.length > 0 && (
@@ -5278,20 +5383,21 @@ export function TreatmentPlansPage() {
                 </select>
               </label>
             </div>
+            {saveError && <div className="action-note danger-note" role="alert">{saveError}</div>}
             <div className="modal-actions">
-              <button className="pill" type="button" onClick={() => setPlanModal(false)}>Cancel</button>
-              <button className="pill" type="button" onClick={savePlan}>Save <span aria-hidden="true">→</span></button>
+              <button className="pill" type="button" disabled={saving} onClick={() => setPlanModal(false)}>Cancel</button>
+              <button className="pill" type="button" onClick={savePlan} disabled={saving}>{saving ? "Saving…" : "Save"} <span aria-hidden="true">→</span></button>
             </div>
           </div>
         </div>
       )}
 
       {templateModal && (
-        <div className="modal-backdrop" role="presentation" onClick={() => setTemplateModal(false)}>
+        <div className="modal-backdrop" role="presentation" >
           <div className="modal-shell consultation-modal" role="dialog" aria-modal="true" aria-label="Treatment Template" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <div><h2>{editingTemplateIndex === null ? 'Add Template' : 'Edit Template'}</h2><p>Save a reusable treatment preset.</p></div>
-              <button className="icon-btn" type="button" onClick={() => setTemplateModal(false)} aria-label="Close">x</button>
+              <button className="icon-btn" type="button" disabled={saving} onClick={() => setTemplateModal(false)} aria-label="Close">x</button>
             </div>
             <div className="modal-body detail-grid">
               <label className="field-block" style={{ gridColumn: '1 / -1' }}>
@@ -5320,9 +5426,10 @@ export function TreatmentPlansPage() {
                 {templateMedicineError && <div className="action-note danger-note">{templateMedicineError}</div>}
               </div>
             </div>
+            {saveError && <div className="action-note danger-note" role="alert">{saveError}</div>}
             <div className="modal-actions">
-              <button className="pill" type="button" onClick={() => setTemplateModal(false)}>Cancel</button>
-              <button className="pill" type="button" onClick={saveTemplate} disabled={!templateForm.name.trim()}>Save <span aria-hidden="true">→</span></button>
+              <button className="pill" type="button" disabled={saving} onClick={() => setTemplateModal(false)}>Cancel</button>
+              <button className="pill" type="button" onClick={saveTemplate} disabled={saving || !templateForm.name.trim()}>{saving ? "Saving…" : "Save"} <span aria-hidden="true">→</span></button>
             </div>
           </div>
         </div>
