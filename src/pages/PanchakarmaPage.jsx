@@ -55,10 +55,11 @@ export function PanchakarmaPage() {
   );
   const rows = [...enrollments, ...visibleAppointments].filter(e => `${e.patientName} ${e.name}`.toLowerCase().includes(search.toLowerCase()));
   const update = (key, value) => setDraft(d => ({ ...d, [key]: value }));
+  const courseDays = row => row ? (row.treatmentDays || state.sessions.filter(s => s.enrollmentId === row.id).sort((a,b) => a.date.localeCompare(b.date)).map(s => ({ date: s.date, staff: s.therapist || '' }))) : [];
   const open = (row, logVisit = false) => {
     setError('');
     setMessage('');
-    const days = row ? (row.treatmentDays || state.sessions.filter(s => s.enrollmentId === row.id).sort((a,b) => a.date.localeCompare(b.date)).map(s => ({ date: s.date, staff: s.therapist || '' }))) : [];
+    const days = courseDays(row);
     const today = isoToday();
     setDraft({ doctorName: '', staffName: '', duration: '', dose: '', patientEntryMode: 'existing', patientName: '', patientKey: '', name: '', totalSessions: 1, installmentDate: '', feedbackTaken: '', reviewGiven: '', feedbackBy: '', feedbackDate: '', reviewBy: '', reviewDate: '', ...row,
       fee: row ? (row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row, live.payments).received + Number(row.remainingPayment || 0))) : '',
@@ -114,6 +115,9 @@ export function PanchakarmaPage() {
       if (draft.id && !existing && (!visibleAppointments.some(row => row.id === draft.id) || latest.dismissedPanchakarmaAppointments.includes(draft.id))) {
         setError('This entry is no longer available. Close the form and reopen the patient list.'); return;
       }
+      if (!draft.id && matchingCourses.some(row =>
+        identity(row.name) === identity(draft.name) && courseDays(row).length < row.totalSessions
+      ) && !window.confirm('This patient may already have an unfinished course of this type. Select Cancel and use Log visit to continue it, or OK to create a separate course.')) return;
       const balance = enrollmentBalance(draft, latestPayments);
       const dueInPaise = Math.round(Number(draft.fee) * 100) - Math.round(balance.received * 100) - Math.round(Number(draft.newPayment) * 100);
       if (dueInPaise < 0) { setError('Total service amount cannot be less than the payments received.'); return; }
@@ -137,7 +141,21 @@ export function PanchakarmaPage() {
     <Card title="Patients">
       <Field label="Search patient" value={search} onChange={setSearch}/>
       <div className="care-table-wrap"><table className="care-table"><thead><tr><th>Patient name</th><th>Type of Panchkarma / Duration / Dose</th><th>Doctor & staff</th><th>Total days suggested by doctor</th><th>Day, date & staff</th><th>Total service amount</th><th>Paid amount & history</th><th>Pending amount</th><th>Installment date</th><th>Feedback taken? / By & date</th><th>Google review given? / By & date</th><th>Action</th></tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id}><td><strong>{row.patientName}</strong></td><td><strong>{row.name}</strong><small>Duration: {row.duration || '—'}</small><small>Dose: {row.dose || '—'}</small></td><td><small>Doctor: {row.doctorName || '—'}</small><small>Staff: {row.staffName || '—'}</small></td><td>{row.totalSessions}</td><td>{(row.treatmentDays || state.sessions.filter(s => s.enrollmentId === row.id).map(s => ({date:s.date,staff:s.therapist}))).map((day,i) => <small key={i}>Day {i+1}: {dateLabel(day.date)} · {day.staff || '—'}</small>)}</td><td>{money(row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0)))}</td><td><strong>{money(enrollmentBalance(row,live.payments).received)}</strong>{Number(row.openingPaidAmount) > 0 ? <small>Earlier payments: {money(row.openingPaidAmount)}</small> : row.openingPaidAmount == null && row.payment ? <small>Earlier payments: {row.payment}</small> : null}{(row.paymentEntries || []).map(entry => <small key={entry.id}>{paymentLabel(entry)}</small>)}</td><td>{money(Math.max(0, (row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0))) - enrollmentBalance(row,live.payments).received))}</td><td>{dateLabel(row.installmentDate)}</td><td><strong>{completionLabel(row.feedbackTaken)}</strong><small>{row.feedbackBy || '—'}</small><small>{dateLabel(row.feedbackDate)}</small></td><td><strong>{completionLabel(row.reviewGiven)}</strong><small>{row.reviewBy || '—'}</small><small>{dateLabel(row.reviewDate)}</small></td><td><button className="pill" onClick={() => open(row)}>Edit</button>{enrollments.includes(row) && <button className="pill" onClick={() => open(row, true)}>Log visit</button>}<button className="pill" onClick={() => remove(row)}>Delete</button></td></tr>)}</tbody>
+        <tbody>{rows.map(row => {
+          const days = courseDays(row);
+          const pending = row.totalSessions - days.length;
+          return <tr key={row.id}><td>
+            <strong>{row.patientName}</strong>
+            {enrollments.includes(row) && <>
+              <small>{days.length} / {row.totalSessions} days recorded</small>
+              <button className={pending > 0 ? "pill primary-action" : "pill"} onClick={() => open(row, true)}>
+                {days.some(day => day.date === isoToday()) ? "Edit today's visit" : pending <= 0 ? "Log extra visit" : `Log visit · Day ${days.length + 1}`}
+              </button>
+            </>}
+          </td><td><strong>{row.name}</strong><small>Duration: {row.duration || '—'}</small><small>Dose: {row.dose || '—'}</small></td><td><small>Doctor: {row.doctorName || '—'}</small><small>Staff: {row.staffName || '—'}</small></td><td>{row.totalSessions}</td><td>{days.map((day,i) => <small key={i}>Day {i+1}: {dateLabel(day.date)} · {day.staff || '—'}</small>)}
+            {pending > 0 && enrollments.includes(row) && <small>Day {days.length + 1}{pending > 1 ? `–${row.totalSessions}` : ''} · Pending</small>}
+          </td><td>{money(row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0)))}</td><td><strong>{money(enrollmentBalance(row,live.payments).received)}</strong>{Number(row.openingPaidAmount) > 0 ? <small>Earlier payments: {money(row.openingPaidAmount)}</small> : row.openingPaidAmount == null && row.payment ? <small>Earlier payments: {row.payment}</small> : null}{(row.paymentEntries || []).map(entry => <small key={entry.id}>{paymentLabel(entry)}</small>)}</td><td>{money(Math.max(0, (row.fee != null && row.fee !== '' ? Number(row.fee) : (enrollmentBalance(row,live.payments).received + Number(row.remainingPayment || 0))) - enrollmentBalance(row,live.payments).received))}</td><td>{dateLabel(row.installmentDate)}</td><td><strong>{completionLabel(row.feedbackTaken)}</strong><small>{row.feedbackBy || '—'}</small><small>{dateLabel(row.feedbackDate)}</small></td><td><strong>{completionLabel(row.reviewGiven)}</strong><small>{row.reviewBy || '—'}</small><small>{dateLabel(row.reviewDate)}</small></td><td><button className="pill" onClick={() => open(row)}>Edit</button><button className="pill" onClick={() => remove(row)}>Delete</button></td></tr>;
+        })}</tbody>
       </table>{!rows.length && <p className="care-empty">No Panchkarma records found.</p>}</div>
     </Card>
     {draft && <Modal title="Panchkarma" onClose={() => setDraft(null)} onSave={save} error={error}>
@@ -153,8 +171,8 @@ export function PanchakarmaPage() {
 
       {matchingCourses.length > 0 && <div className="care-full">
         <h3>Continue an existing course</h3>
-        {matchingCourses.map(row => <button type="button" className="pill" key={row.id} onClick={() => open(row, true)}>
-          Log visit · {row.name} · {dateLabel(row.startDate)}
+        {matchingCourses.map(row => <button type="button" className="pill" key={row.id} onClick={() => open(row, courseDays(row).length < row.totalSessions)}>
+          {courseDays(row).length < row.totalSessions ? 'Log visit' : 'Edit course'} · {courseDays(row).length}/{row.totalSessions} days · {row.name} · {dateLabel(row.startDate)}
         </button>)}
         <p className="care-hint">Use Log visit to keep the saved service amount and payment history. Use the fields below to start a new course.</p>
       </div>}
