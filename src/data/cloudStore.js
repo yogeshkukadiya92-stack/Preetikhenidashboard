@@ -157,6 +157,26 @@ export function installCloudSync() {
   };
 }
 
+
+export async function saveCareRecord(key, raw, changes) {
+  if (!shouldSync(key) || cloudSyncPaused() || Object.hasOwn(readPending(), key)) {
+    throw Error('Sync is pending. Keep this form open and retry after reconnecting.');
+  }
+  const expectedCare = JSON.parse(raw);
+  const value = { ...expectedCare, ...changes };
+  try {
+    await request('/api/app-state/' + encodeURIComponent(key), {
+      method:'PUT', body:JSON.stringify({expectedCare, value}),
+    });
+  } catch (error) {
+    if (error.message.includes('(409)')) throw Error('Records changed. Refresh and check the latest entries before saving.');
+    throw Error('Save not confirmed. Check the latest entries before retrying.');
+  }
+  localRevisions.set(key, (localRevisions.get(key) || 0) + 1);
+  originalSetItem.call(window.localStorage, key, JSON.stringify(value));
+  window.dispatchEvent(new Event('moms-pathshala:care-updated'));
+}
+
 export function installCloudRefresh() {
   if (refreshInstalled) return;
   refreshInstalled = true;

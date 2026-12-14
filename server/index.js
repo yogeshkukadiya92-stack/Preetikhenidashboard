@@ -340,6 +340,16 @@ app.put('/api/app-state/:key', requireIdentity, asyncHandler(async (request, res
   if (!mayAccessKey(request.identity, key, true)) return response.status(403).json({ error: 'This branch cannot change that data.' });
   const value = request.body?.value;
   if (value === undefined) return response.status(400).json({ error: 'State value is required.' });
+  if (key.endsWith(':care-programs:v1') && Object.hasOwn(request.body, 'expectedCare')) {
+    const expected = request.body.expectedCare;
+    const result = expected === null
+      ? await db.query('INSERT INTO app_state (branch,key,value) VALUES ($1,$2,$3::jsonb) ON CONFLICT DO NOTHING',
+        [WORKSPACE_BRANCH, key, JSON.stringify(value)])
+      : await db.query('UPDATE app_state SET value=$3::jsonb, updated_at=now() WHERE branch=$1 AND key=$2 AND value=$4::jsonb',
+        [WORKSPACE_BRANCH, key, JSON.stringify(value), JSON.stringify(expected)]);
+    return response.status(result.rowCount ? 204 : 409).end();
+  }
+
   await db.query(
     `insert into app_state (branch, key, value, updated_at)
      values ($1, $2, $3::jsonb, now())

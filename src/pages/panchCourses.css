@@ -1,0 +1,15 @@
+.pc-list { margin-top:18px; color:#204639 }
+.pc-profile { border-bottom:1px solid #dfeae4 }
+.pc-summary { display:grid; grid-template-columns:2fr 1.4fr 1.2fr repeat(3,1fr); align-items:center; gap:14px; background:white; text-align:left; width:100%; border:0; color:inherit; font:inherit; padding:20px 12px; cursor:pointer; overflow-wrap:anywhere }
+.pc-summary:hover,.pc-summary[aria-expanded=true] { background:#edf8f3 }
+.pc-summary span { font-size:.84rem; color:#50685e }
+.pc-summary b,.pc-summary progress { display:block; margin-top:5px; color:#143e30; width:100%; accent-color:#087961 }
+.pc-course { padding:18px 14px; border-left:3px solid #19846a; font-size:.88rem }
+.pc-course details,.pc-choice { display:block; padding:12px 0 }
+.pc-course summary,.pc-choice { cursor:pointer; font-weight:600 }
+.pc-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
+.pc-actions strong { margin-right:auto }
+.pc-course .care-table { min-width:660px; table-layout:auto }
+.pc-course .care-table td { overflow-wrap:anywhere; vertical-align:middle }
+.pc-course .care-table td:first-child { white-space:nowrap }
+@media(max-width:900px){.pc-summary{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.pc-summary strong{grid-column:1/-1}.pc-summary span:nth-child(2){grid-column:span 2}.pc-course{padding:12px 6px}}
