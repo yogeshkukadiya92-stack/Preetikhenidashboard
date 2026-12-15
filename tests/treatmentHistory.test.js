@@ -1,3 +1,4 @@
+import { buildTreatmentData } from '../src/data/treatmentSections.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
@@ -43,7 +44,8 @@ test('visit, prescription and operations persist together or roll back on a stal
     const journeys = key.replace('Treatment Plans:rows:v2', 'client-journeys:v1');
     const operations = key.replace('Treatment Plans:rows:v2', 'Operations:tabs:v3');
     const medicines = Array.from({ length: 5 }, (_, i) => ({ medicine: 'Item ' + i, dose: 'custom', timing: '' }));
-    const visit = { id: 'second', treatment: true, treatmentData: { medicines } };
+    const treatmentData = buildTreatmentData([{ service: 'Service', goal: '', medicines }]);
+    const visit = { id: 'second', treatment: true, treatmentData };
     const record = { A: { visits: [{ id: 'first' }, visit], activeVisitId: visit.id } };
     const plans = [['A', 'Service']];
     const linked = [
@@ -63,4 +65,19 @@ test('visit, prescription and operations persist together or roll back on a stal
     assert.equal(await saveTreatments(pool, 'workspace', key, [], plans, [], linked), false);
     assert.deepEqual(await read(journeys), record);
   } finally { await pool.end(); }
+});
+
+
+test('medicine-only treatment saves under its service regardless of section position', () => {
+  const medicines = [1, 2, 3].map(i => ({ medicine: 'Item ' + i, dose: 'custom', timing: '' }));
+  const filled = { service: 'Service A', goal: '', medicines };
+  const blank = { service: 'Service B', goal: ' ', medicines: [{ medicine: ' ' }] };
+  const single = buildTreatmentData([filled]);
+  assert.equal(single.service, filled.service);
+  assert.deepEqual(single.sections[0].medicines, medicines);
+  assert.deepEqual(buildTreatmentData([blank, filled]), single);
+  assert.deepEqual(buildTreatmentData([filled, blank]), single);
+  assert.equal(buildTreatmentData([blank]), null);
+  const both = buildTreatmentData([filled, { ...blank, goal: 'Follow up' }]);
+  assert.deepEqual(both.sections.map(s => s.service), ['Service A', 'Service B']);
 });

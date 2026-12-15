@@ -1,3 +1,4 @@
+import { paymentReceipts } from './installmentPayment.js';
 import { parseLiveAmount } from './liveData.js';
 const key = (v) => String(v ?? '').trim().toLowerCase();
 export function reportDate(value) {
@@ -93,7 +94,7 @@ export function buildMonthlyClinicReport({ clients = [], appointments = [], paym
   const fits = p => (!filters.type || p.type === filters.type) && (!filters.source || p.sourceGroup === filters.source) && (!filters.service || (p.services || [p.service]).includes(filters.service) || ((p.services || [p.service]).includes('Skin & Hair') && ['Skin', 'Hair'].includes(filters.service)));
   const selected = [...patients.values()].filter(p => p.dates.some(d => d.slice(0, 7) === month) && fits(p));
   const collections = [];
-  payments.forEach(row => {
+  payments.flatMap(paymentReceipts).forEach(row => {
     const a = Array.isArray(row);
     const p = a ? { client: row[0], amount: row[2], paidAmount: row[3], status: row[5], paymentMode: row[6], paidOn: row[7] } : row;
     if (reportDate(p.paidOn ?? p['Paid On']).slice(0, 7) !== month) return;

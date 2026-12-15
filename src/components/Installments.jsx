@@ -4,12 +4,14 @@ export function missingInstallmentDate(form) {
   return form.installments?.some(row => !row.dueDate);
 }
 
-export default function Installments({form, setForm}) {
+export default function Installments({form, setForm, advance}) {
   const rows = form.installments ?? [];
   function resize(count) {
     if (!Number.isInteger(count) || count < 0 || count > 999) return;
+    if (rows.slice(count).some(row => row.amount || row.dueDate || row.completed)
+      && !window.confirm('Remove the last ' + (rows.length - count) + ' installment(s) and their payment details?')) return;
     setForm(current => ({ ...current, installments: Array.from({length: count}, (_, i) =>
-      current.installments?.[i] ?? {amount: '', dueDate: '', completed: false, paymentMode: ''}) }));
+      current.installments?.[i] ?? (i === 0 ? advance : null) ?? {amount: '', dueDate: '', completed: false, paymentMode: ''}) }));
   }
   function update(index, patch) {
     setForm(current => ({ ...current, installments: current.installments.map((row, i) =>
@@ -19,6 +21,7 @@ export default function Installments({form, setForm}) {
     <label className="field-block">Number of installments
       <input className="lead-input" type="number" min="0" max="999" placeholder="0" value={rows.length || ''} onChange={e => resize(Number(e.target.value))}/>
     </label>
+    <button type="button" className="pill" disabled={rows.length >= 999} onClick={() => resize(!rows.length && advance ? 2 : rows.length + 1)}>+ Add installment</button>
     {rows.length > 0 && <div className="installment-table-scroll">
       <table className="installment-table">
         <thead><tr><th scope="col">#</th><th scope="col">Installment amount</th><th scope="col">Installment date</th><th scope="col">Cash / GPay</th><th scope="col">Completed</th></tr></thead>

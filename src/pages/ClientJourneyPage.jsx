@@ -1,5 +1,7 @@
+import { buildTreatmentData } from '../data/treatmentSections.js';
 import { commitTreatment } from '../data/cloudStore.js';
-import Installments, { missingInstallmentDate } from '../components/Installments.jsx';
+import { installmentPayment } from '../data/installmentPayment.js';
+import Installments from '../components/Installments.jsx';
 import { collectReports, combineInvestigation, INVESTIGATION_REPORTS } from '../data/investigationReports.js';
 import { sortMeals } from '../data/sortMeals.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -1080,7 +1082,10 @@ export function ClientJourneyPage() {
   const [savingTreatment, setSavingTreatment] = useState(false);
   const [treatmentSaveError, setTreatmentSaveError] = useState('');
   const [medicineCatalogRevision, setMedicineCatalogRevision] = useState(0);
-  const [paymentForm, setPaymentForm] = useState({ invoice: '', amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
+  const [paymentDraft, setPaymentForm] = useState({ invoice: '', amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
+  const originalPayment = useRef(null);
+  const schedule = installmentPayment(paymentDraft);
+  const paymentForm = schedule?.payment ?? paymentDraft;
   const [followupForm, setFollowupForm] = useState(() => ({ date: addDays(7), time: currentSlot().time, notes: '', status: 'Confirmed' }));
   const [clinicalPrintOpen, setClinicalPrintOpen] = useState(false);
   const [clinicalPrintTitle, setClinicalPrintTitle] = useState('Consultation & Treatment Summary');
@@ -2252,7 +2257,11 @@ export function ClientJourneyPage() {
     if (stage === 'followup') {
       setFollowupForm(journey.followupData ?? { date: addDays(7), time: currentSlot().time, notes: '', status: 'Confirmed' });
     }
-    if (stage === 'payment' || stage === 'billing') setPaymentForm(payments.find(row => journey.paymentData?.invoice && row.invoice === journey.paymentData.invoice && row.client === selectedClient) ?? journey.paymentData ?? { invoice: nextInvoice(payments), amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
+    if (stage === 'payment' || stage === 'billing') {
+      const saved = payments.find(row => journey.paymentData?.invoice && row.invoice === journey.paymentData.invoice && row.client === selectedClient) ?? journey.paymentData;
+      originalPayment.current = saved;
+      setPaymentForm(saved ?? { invoice: nextInvoice(payments), amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
+    }
     setStageModal(stage);
   };
 
@@ -2482,44 +2491,12 @@ export function ClientJourneyPage() {
   };
 
   const saveTreatment = async () => {
-    const cleanedSections = treatmentSections.map((sec) => {
-      const validMedicines = (sec.medicines || [])
-        .map((row) => ({
-          medicine: String(row.medicine ?? '').trim(),
-          dose: String(row.dose ?? '').trim(),
-          timing: String(row.timing ?? '').trim(),
-        }))
-        .filter((row) => row.medicine);
-      return {
-        ...sec,
-        service: sec.service || 'Consultation',
-        goal: sec.goal?.trim() || '',
-        duration: sec.duration || '30 days',
-        status: sec.status || 'Active',
-        medicines: validMedicines,
-        medicine: validMedicines.map((m) => m.medicine).join(', '),
-        dose: validMedicines.map((m) => m.dose).join(', '),
-        timing: validMedicines.map((m) => m.timing).join(', '),
-      };
-    });
-
-    const hasAnyContent = cleanedSections.some((s) => s.goal.trim() || s.medicines.length);
-    if (!hasAnyContent) {
+    const treatmentData = buildTreatmentData(treatmentSections);
+    if (!treatmentData) {
       setTreatmentSaveError('Add a treatment goal or at least one medicine before saving.');
       return;
     }
     setTreatmentSaveError('');
-
-    const primarySection = cleanedSections[0] || {};
-    const allMedicines = cleanedSections.flatMap((s) => s.medicines);
-    const treatmentData = {
-      ...primarySection,
-      sections: cleanedSections,
-      medicines: allMedicines,
-      medicine: allMedicines.map((m) => m.medicine).join(', '),
-      dose: allMedicines.map((m) => m.dose).join(', '),
-      timing: allMedicines.map((m) => m.timing).join(', '),
-    };
 
     const target = treatmentTarget.current;
     if (!selectedClient || target?.journeysKey !== journeysKey || target.selectedClient !== selectedClient || target.activeVisitId !== activeVisitId) {
@@ -2528,7 +2505,7 @@ export function ClientJourneyPage() {
     }
     const link = JSON.stringify([clientId(selectedClientRecord) || selectedClient, target.id]);
     const belongsToVisit = row => link && row[8]?.treatmentVisit === link;
-    const newClientRows = cleanedSections.map((sec) => [
+    const newClientRows = treatmentData.sections.map((sec) => [
       selectedClient,
       sec.service,
       sec.medicine,
@@ -2752,11 +2729,14 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
   };
 
   const savePayment = () => {
-    if (!paymentForm.amount) return;
+    if (!paymentForm.amount || schedule?.error) return;
+    const previousPaid = parsePaymentAmount(originalPayment.current?.paidAmount);
+    if (previousPaid > parsePaymentAmount(paymentForm.paidAmount)
+      && !window.confirm('Reduce the recorded payment from ₹' + previousPaid + ' to ₹' + (paymentForm.paidAmount || 0) + '? Check that all advances are included.')) return;
     const current = loadValue(paymentsKey, []);
     const row = normalizeJourneyPayment({ client: selectedClient, clientId: clientId(selectedClientRecord), ...paymentForm });
     window.localStorage.setItem(paymentsKey, JSON.stringify([row, ...current.filter(item => item.invoice !== row.invoice || item.client !== row.client)]));
-    updateJourney({ billing: true, paymentData: paymentForm, paidAt: new Date().toISOString() });
+    updateJourney({ billing: true, paymentData: row, paidAt: new Date().toISOString() });
     setStageModal('');
   };
 
@@ -3636,16 +3616,16 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
       )}
 
       {stageModal === 'billing' && (
-        <JourneyModal title="Add Payment" client={selectedClient} onClose={() => setStageModal('')} onSave={savePayment} saveDisabled={missingInstallmentDate(paymentForm)} saveLabel="Save Payment">
+        <JourneyModal title="Add Payment" client={selectedClient} onClose={() => setStageModal('')} onSave={savePayment} saveDisabled={Boolean(schedule?.error) || !paymentForm.amount} saveError={schedule?.error} saveLabel="Save Payment">
           <div className="quick-preset-row">
             {PAYMENT_AMOUNTS.map((amount) => <button className="pill" type="button" key={amount} onClick={() => setPaymentForm((value) => ({ ...value, amount, paidAmount: value.status === 'Paid' ? amount : value.paidAmount, pendingAmount: calculatePaymentPending(amount, value.status === 'Paid' ? amount : value.paidAmount, value.status) }))}>Rs {amount}</button>)}
           </div>
           <label className="field-block"><span>Invoice</span><input className="lead-input" value={paymentForm.invoice} readOnly /></label>
-          <label className="field-block"><span>Total Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.amount} onChange={(event) => setPaymentForm((value) => ({ ...value, amount: event.target.value, paidAmount: value.status === 'Paid' ? event.target.value : value.paidAmount, pendingAmount: calculatePaymentPending(event.target.value, value.status === 'Paid' ? event.target.value : value.paidAmount, value.status) }))} placeholder="0" /></label>
-          <label className="field-block"><span>Paid Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.paidAmount} onChange={(event) => setPaymentForm((value) => ({ ...value, paidAmount: event.target.value, pendingAmount: calculatePaymentPending(value.amount, event.target.value, value.status) }))} placeholder="0" /></label>
+          <label className="field-block"><span>Total Amount</span><input className="lead-input" type="number" min="0" step="0.01" value={paymentDraft.amount} onChange={(event) => setPaymentForm((value) => ({ ...value, amount: event.target.value, paidAmount: value.status === 'Paid' ? event.target.value : value.paidAmount, pendingAmount: calculatePaymentPending(event.target.value, value.status === 'Paid' ? event.target.value : value.paidAmount, value.status) }))} placeholder={schedule ? String(schedule.scheduled) : "0"} /></label>
+          <label className="field-block"><span>Paid Amount</span><input className="lead-input" type="number" min="0" readOnly={Boolean(schedule)} value={paymentForm.paidAmount} onChange={(event) => setPaymentForm((value) => ({ ...value, paidAmount: event.target.value, pendingAmount: calculatePaymentPending(value.amount, event.target.value, value.status) }))} placeholder="0" /></label>
           <label className="field-block"><span>Pending Amount</span><input className="lead-input" type="number" min="0" value={paymentForm.pendingAmount} readOnly placeholder="Auto calculated" /></label>
-          <label className="field-block"><span>Status</span><select className="lead-input" value={paymentForm.status} onChange={(event) => setPaymentForm((value) => { const paidAmount = event.target.value === 'Paid' ? value.amount : event.target.value === 'Pending' ? '' : value.paidAmount; return { ...value, status: event.target.value, paidAmount, pendingAmount: calculatePaymentPending(value.amount, paidAmount, event.target.value) }; })}><option>Paid</option><option>Partial</option><option>Pending</option></select></label>
-          <label className="field-block"><span>Paid On</span><input className="lead-input" type="date" value={paymentForm.paidOn} onChange={(event) => setPaymentForm((value) => ({ ...value, paidOn: event.target.value }))} /></label>
+          <label className="field-block"><span>Status</span><select className="lead-input" disabled={Boolean(schedule)} value={paymentForm.status} onChange={(event) => setPaymentForm((value) => { const paidAmount = event.target.value === 'Paid' ? value.amount : event.target.value === 'Pending' ? '' : value.paidAmount; return { ...value, status: event.target.value, paidAmount, pendingAmount: calculatePaymentPending(value.amount, paidAmount, event.target.value) }; })}><option>Paid</option><option>Partial</option><option>Pending</option></select></label>
+          <label className="field-block"><span>Paid On</span><input className="lead-input" type="date" readOnly={Boolean(schedule)} value={paymentForm.paidOn} onChange={(event) => setPaymentForm((value) => ({ ...value, paidOn: event.target.value }))} /></label>
           <label className="field-block">
             <span>Fee Type</span>
             <input className="lead-input" list="journey-payment-fee-types" value={paymentForm.feeType ?? 'Unclassified'} onChange={(event) => setPaymentForm((value) => ({ ...value, feeType: event.target.value }))} placeholder="Select or type any fee type" />
@@ -3654,8 +3634,16 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
             </datalist>
             <small>Choose a suggestion or type your own fee type.</small>
           </label>
-          <label className="field-block"><span>Payment Mode</span><select className="lead-input" value={paymentForm.paymentMode || ''} onChange={e => setPaymentForm(v => ({ ...v, paymentMode: e.target.value }))}><option value="">Select mode</option><option>Cash</option><option>GPay</option></select></label>
-          <Installments form={paymentForm} setForm={setPaymentForm} />
+          <label className="field-block"><span>Payment Mode</span><select className="lead-input" disabled={Boolean(schedule)} value={paymentForm.paymentMode || ''} onChange={e => setPaymentForm(v => ({ ...v, paymentMode: e.target.value }))}><option value="">Select mode</option><option>Cash</option><option>GPay</option>{schedule && <option>Mixed</option>}</select></label>
+          {schedule && <div className="full-field" aria-live="polite">
+            <strong>Scheduled ₹{schedule.scheduled} · Paid ₹{paymentForm.paidAmount} · Balance ₹{paymentForm.pendingAmount}</strong>
+            <p>Include any advance as a completed installment. For completed rows, enter the actual payment date and mode. Only completed rows count as paid.</p>
+          </div>}
+          <Installments form={paymentDraft} setForm={setPaymentForm}
+            advance={!originalPayment.current?.installments?.length && parsePaymentAmount(originalPayment.current?.paidAmount) > 0 ? {
+              amount: originalPayment.current.paidAmount, completed: true,
+              dueDate: originalPayment.current.paidOn, paymentMode: originalPayment.current.paymentMode,
+            } : undefined} />
         </JourneyModal>
       )}
 
