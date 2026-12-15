@@ -192,8 +192,14 @@ export function treatmentHistory(key) {
 }
 
 // Keep the modal open until the database confirms this exact change.
-export async function commitTreatment(key, displayed, next) {
-  if (!shouldSync(key) || cloudSyncPaused() || Object.hasOwn(readPending(), key)) {
+export async function commitTreatment(key, displayed, next, linked) {
+  // Adding a medicine to the catalog may still be syncing when Save is clicked.
+  if (linked) await Promise.allSettled(linked.map(change => syncChains.get(change.key)));
+  const pending = readPending();
+  if (linked?.some(change => !shouldSync(change.key) || Object.hasOwn(pending, change.key))) {
+    throw Error('Visit sync is pending. Keep this form open and try again in a moment.');
+  }
+  if (!shouldSync(key) || cloudSyncPaused() || Object.hasOwn(pending, key)) {
     throw new Error('Sync is pending. Keep this form open and try again after reconnecting.');
   }
   const raw = window.localStorage.getItem(key);
@@ -203,15 +209,17 @@ export async function commitTreatment(key, displayed, next) {
   try {
     await request('/api/app-state/' + encodeURIComponent(key), {
       method: 'PUT',
-      body: JSON.stringify({ value: next, expected, fallback: raw === null ? displayed : undefined }),
+      body: JSON.stringify({ value: next, expected, linked, fallback: raw === null ? displayed : undefined }),
     });
   } catch (error) {
     if (error.message.includes('(409)')) throw new Error(conflict);
     throw new Error('Save could not be confirmed. Check your connection and the list before retrying.');
   }
-  localRevisions.set(key, (localRevisions.get(key) ?? 0) + 1);
   try {
-    originalSetItem.call(window.localStorage, key, JSON.stringify(next));
+    for (const change of [{ key, value: next }, ...(linked ?? [])]) {
+      localRevisions.set(change.key, (localRevisions.get(change.key) ?? 0) + 1);
+      originalSetItem.call(window.localStorage, change.key, JSON.stringify(change.value));
+    }
   } catch {
     throw new Error('Saved on the server. Browser storage is full. Free space and reload before editing again.');
   }

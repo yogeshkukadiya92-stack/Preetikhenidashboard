@@ -1,6 +1,6 @@
 export const isTreatmentKey = key => /^moms-pathshala:.+:(Treatment Plans:rows|treatment-templates):v2$/.test(key);
 
-export async function saveTreatments(pool, branch, key, value, expected, fallback) {
+export async function saveTreatments(pool, branch, key, value, expected, fallback, linked = []) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
@@ -12,6 +12,18 @@ export async function saveTreatments(pool, branch, key, value, expected, fallbac
     if (expected !== undefined && (rows.length ? !rows[0].matches : expected !== null)) {
       await db.query('ROLLBACK');
       return false;
+    }
+    // All three views must agree, even when another workstation edits one.
+    for (const change of linked) {
+      const params = [branch, change.key, JSON.stringify(change.value)];
+      const result = change.expected === null
+        ? await db.query('INSERT INTO app_state (branch,key,value) VALUES ($1,$2,$3::jsonb) ON CONFLICT DO NOTHING', params)
+        : await db.query('UPDATE app_state SET value=$3::jsonb, updated_at=now() WHERE branch=$1 AND key=$2 AND value=$4::jsonb',
+          [...params, JSON.stringify(change.expected)]);
+      if (!result.rowCount) {
+        await db.query('ROLLBACK');
+        return false;
+      }
     }
     const before = rows[0]?.value ?? fallback ?? [];
     // EXCEPT ALL accounts for repeated, identical rows. JSONB ignores object key order.

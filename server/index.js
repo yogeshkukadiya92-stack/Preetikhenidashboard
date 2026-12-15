@@ -369,7 +369,19 @@ app.put('/api/app-state/:key', requireIdentity, asyncHandler(async (request, res
   if (isTreatmentKey(key)) {
     const { expected, fallback } = request.body;
     if (!Array.isArray(value) || (fallback !== undefined && !Array.isArray(fallback))) return response.sendStatus(400);
-    const saved = await saveTreatments(db, WORKSPACE_BRANCH, key, value, expected, fallback);
+    const { linked } = request.body;
+    if (linked !== undefined) {
+      const suffix = 'Treatment Plans:rows:v2';
+      const prefix = key.slice(0, -suffix.length);
+      const keys = ['client-journeys:v1', 'Operations:tabs:v3'].map(name => prefix + name);
+      const isRecord = data => data !== null && typeof data === 'object' && !Array.isArray(data);
+      if (!key.endsWith(suffix) || expected === undefined || !Array.isArray(linked) || linked.length !== keys.length
+        || !keys.every((target, i) => linked[i]?.key === target && mayAccessKey(request.identity, target, true)
+          && isRecord(linked[i].value) && (linked[i].expected === null || isRecord(linked[i].expected)))) {
+        return response.sendStatus(400);
+      }
+    }
+    const saved = await saveTreatments(db, WORKSPACE_BRANCH, key, value, expected, fallback, linked);
     return response.status(saved ? 204 : 409).end();
   }
   await db.query(

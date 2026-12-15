@@ -1076,6 +1076,7 @@ export function ClientJourneyPage() {
   const [treatmentSections, setTreatmentSections] = useState(() => [
     { id: 't-1', service: defaultService, goal: '', duration: '30 days', status: 'Active', medicines: [{ medicine: '', dose: '', timing: '' }] }
   ]);
+  const treatmentTarget = useRef(null);
   const [savingTreatment, setSavingTreatment] = useState(false);
   const [treatmentSaveError, setTreatmentSaveError] = useState('');
   const [medicineCatalogRevision, setMedicineCatalogRevision] = useState(0);
@@ -1635,21 +1636,23 @@ export function ClientJourneyPage() {
     const targetId = activeVisitId || `visit-${Date.now()}`;
     const sourceVisit = journeyVisits.find((visit) => visit.id === targetId);
     if (selectedVisitId !== targetId) setSelectedVisitId(targetId);
-    setJourneys((current) => {
-      const record = normalizeJourneyRecord(current[selectedClient]);
-      const now = new Date().toISOString();
-      let visits = record.visits;
-      if (!visits.some((visit) => visit.id === targetId)) {
-        visits = [...visits, { visitDate: currentSlot().date, createdAt: now, ...sourceVisit, id: targetId }];
-      }
-      return {
-        ...current,
-        [selectedClient]: {
-          visits: visits.map((visit) => visit.id === targetId ? { ...visit, ...(typeof changes === 'function' ? changes(visit) : changes), updatedAt: now } : visit),
-          activeVisitId: targetId,
-        },
-      };
-    });
+    setJourneys(current => withVisitChanges(current, targetId, sourceVisit, changes));
+  };
+
+  const withVisitChanges = (current, targetId, sourceVisit, changes) => {
+    const record = normalizeJourneyRecord(current[selectedClient]);
+    const now = new Date().toISOString();
+    let visits = record.visits;
+    if (!visits.some((visit) => visit.id === targetId)) {
+      visits = [...visits, { visitDate: currentSlot().date, createdAt: now, ...sourceVisit, id: targetId }];
+    }
+    return {
+      ...current,
+      [selectedClient]: {
+        visits: visits.map((visit) => visit.id === targetId ? { ...visit, ...(typeof changes === 'function' ? changes(visit) : changes), updatedAt: now } : visit),
+        activeVisitId: targetId,
+      },
+    };
   };
 
   const deleteJourneyVisit = (visit) => {
@@ -2191,6 +2194,7 @@ export function ClientJourneyPage() {
       setAppointmentForm(journey.appointmentData ?? { mobile: clientMobile(selectedClientRecord), ...currentSlot(), type: defaultService, status: 'Pending' });
     }
     if (stage === 'treatment') {
+      treatmentTarget.current = { journeysKey, selectedClient, activeVisitId, id: activeVisitId || `visit-${Date.now()}` };
       const savedTreatment = journey.treatmentData;
       if (savedTreatment) {
         const sections = treatmentSectionsFromData(savedTreatment);
@@ -2517,7 +2521,12 @@ export function ClientJourneyPage() {
       timing: allMedicines.map((m) => m.timing).join(', '),
     };
 
-    const link = activeVisitId ? JSON.stringify([clientId(selectedClientRecord) || selectedClient, activeVisitId]) : null;
+    const target = treatmentTarget.current;
+    if (!selectedClient || target?.journeysKey !== journeysKey || target.selectedClient !== selectedClient || target.activeVisitId !== activeVisitId) {
+      setTreatmentSaveError('The selected visit changed. Check the patient and visit before saving.');
+      return;
+    }
+    const link = JSON.stringify([clientId(selectedClientRecord) || selectedClient, target.id]);
     const belongsToVisit = row => link && row[8]?.treatmentVisit === link;
     const newClientRows = cleanedSections.map((sec) => [
       selectedClient,
@@ -2541,18 +2550,25 @@ export function ClientJourneyPage() {
     const additions = visitPlans.filter(row => !remainingPlans.some(plan => JSON.stringify(plan) === JSON.stringify(row)));
     setSavingTreatment(true);
     try {
-      await commitTreatment(plansKey, plans, [...additions, ...remainingPlans]);
-      const current = loadValue(operationsKey, {});
+      const expectedJourneys = JSON.parse(window.localStorage.getItem(journeysKey));
+      const expectedOperations = JSON.parse(window.localStorage.getItem(operationsKey));
+      const current = expectedOperations ?? {};
       const existingRows = Array.isArray(current.treatments) ? current.treatments.filter(row => !belongsToVisit(row)) : [];
       const extraRows = newClientRows.filter(row => !existingRows.some(old => JSON.stringify(old) === JSON.stringify(row)));
-      window.localStorage.setItem(operationsKey, JSON.stringify({ ...current, treatments: [...extraRows, ...existingRows] }));
+      const nextJourneys = withVisitChanges(expectedJourneys ?? {}, target.id, journey, {
+        treatment: true, treatmentData, treatmentAt: new Date().toISOString(),
+      });
+      await commitTreatment(plansKey, plans, [...additions, ...remainingPlans], [
+        { key: journeysKey, expected: expectedJourneys, value: nextJourneys },
+        { key: operationsKey, expected: expectedOperations, value: { ...current, treatments: [...extraRows, ...existingRows] } },
+      ]);
+      setSelectedVisitId(target.id);
     } catch (error) {
       setTreatmentSaveError(error.message);
       return;
     } finally {
       setSavingTreatment(false);
     }
-    updateJourney({ treatment: true, treatmentData, treatmentAt: new Date().toISOString() });
     setStageModal('');
   };
 
@@ -3423,7 +3439,7 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
           onClose={() => !savingTreatment && setStageModal('')}
           saveDisabled={savingTreatment}
           onSave={saveTreatment}
-          saveLabel={journey.treatment ? 'Update Treatment' : 'Save Treatment'}
+          saveLabel={savingTreatment ? 'Saving…' : journey.treatment ? 'Update Treatment' : 'Save Treatment'}
           shellClassName="treatment-modal"
           saveError={treatmentSaveError}
         >

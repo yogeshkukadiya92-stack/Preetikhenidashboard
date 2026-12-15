@@ -34,3 +34,33 @@ test('atomic recovery, repeated rows, stale writes and rollback', { skip: !proce
     assert.deepEqual(results.sort(), [false, true]);
   } finally { await pool.end(); }
 });
+
+test('visit, prescription and operations persist together or roll back on a stale edit', { skip: !process.env.TREATMENT_TEST_PGHOST }, async () => {
+  const pool = new pg.Pool({ host: process.env.TREATMENT_TEST_PGHOST, database: 'postgres', max: 1 });
+  try {
+    await pool.query(`CREATE TEMP TABLE app_state (branch text,key text,value jsonb, updated_at timestamptz, PRIMARY KEY(branch,key));
+      CREATE TEMP TABLE treatment_history (branch text,key text,entry jsonb);`);
+    const journeys = key.replace('Treatment Plans:rows:v2', 'client-journeys:v1');
+    const operations = key.replace('Treatment Plans:rows:v2', 'Operations:tabs:v3');
+    const medicines = Array.from({ length: 5 }, (_, i) => ({ medicine: 'Item ' + i, dose: 'custom', timing: '' }));
+    const visit = { id: 'second', treatment: true, treatmentData: { medicines } };
+    const record = { A: { visits: [{ id: 'first' }, visit], activeVisitId: visit.id } };
+    const plans = [['A', 'Service']];
+    const linked = [
+      { key: journeys, expected: null, value: record },
+      { key: operations, expected: null, value: { treatments: plans } },
+    ];
+    const read = async name => (await pool.query('SELECT value FROM app_state WHERE key=$1', [name])).rows[0].value;
+    assert.ok(await saveTreatments(pool, 'workspace', key, plans, null, [], linked));
+    assert.deepEqual(await read(journeys), record);
+    assert.deepEqual(await read(operations), { treatments: plans });
+    linked[0] = { key: journeys, expected: record, value: {} };
+    assert.equal(await saveTreatments(pool, 'workspace', key, [], plans, [], linked), false);
+    assert.deepEqual(await read(journeys), record);
+    assert.deepEqual(await read(key), plans);
+    linked[1].expected = { treatments: plans };
+    linked[0].expected = {};
+    assert.equal(await saveTreatments(pool, 'workspace', key, [], plans, [], linked), false);
+    assert.deepEqual(await read(journeys), record);
+  } finally { await pool.end(); }
+});
