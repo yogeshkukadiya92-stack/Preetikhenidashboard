@@ -1,3 +1,4 @@
+import { useStoredState } from '../components/useStoredState.js';
 import { ActionMenu, Card } from '../components/ui.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -137,7 +138,7 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
   const [recentlyAddedRow, setRecentlyAddedRow] = useState(null);
   const isMainBranch = currentBranch === 'Main Branch';
   const storageKey = branchKey(`${title}:rows:v3`);
-  const [tableRows, setTableRows] = useState(() => normalizeRows(loadSavedRows(storageKey, isMainBranch ? rows : [])));
+  const [tableRows, setTableRows] = useStoredState(storageKey, () => normalizeRows(loadSavedRows(storageKey, isMainBranch ? rows : [])));
   const [actionMessage, setActionMessage] = useState('Ready.');
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
@@ -154,8 +155,6 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
   const [uploadName, setUploadName] = useState('No file selected');
   const importInputRef = useRef(null);
   const handledAddAction = useRef('');
-  const hasMountedRows = useRef(false);
-  const skipCloudWrite = useRef(false);
   const activeViewPredicate = appointmentViews.find((preset) => preset.id === activeView)?.match ?? null;
   const activeViewLabel = activeView === 'day' ? `Daily · ${appointmentSelectedDate}` : appointmentViews.find((preset) => preset.id === activeView)?.label ?? 'All';
   const selectedAppointmentDay = activeView === 'today' ? today : activeView === 'tomorrow' ? tomorrow : activeView === 'day' ? appointmentSelectedDate : '';
@@ -189,44 +188,6 @@ export function GenericModulePage({ title, description, stats, columns, rows, fi
     return () => document.removeEventListener('keydown', closeTransientUi);
   }, []);
 
-  useEffect(() => {
-    if (!hasMountedRows.current) {
-      hasMountedRows.current = true;
-      return;
-    }
-    if (skipCloudWrite.current) {
-      skipCloudWrite.current = false;
-      return;
-    }
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(tableRows));
-    } catch {
-      setActionMessage('Local browser storage is full or blocked.');
-    }
-  }, [storageKey, tableRows]);
-
-  useEffect(() => {
-    const refresh = (event) => {
-      if (event.type === 'storage' && event.key !== storageKey) return;
-      if (event.type === 'moms-pathshala:cloud-hydrated' && !event.detail?.keys?.includes(storageKey)) return;
-      const next = normalizeRows(loadSavedRows(storageKey, isMainBranch ? rows : []));
-      setTableRows((current) => {
-        if (JSON.stringify(current) === JSON.stringify(next)) return current;
-        skipCloudWrite.current = true;
-        return next;
-      });
-    };
-    window.addEventListener('storage', refresh);
-    window.addEventListener('moms-pathshala:cloud-hydrated', refresh);
-    window.addEventListener('focus', refresh);
-    window.addEventListener('moms-pathshala:journey-updated', refresh);
-    return () => {
-      window.removeEventListener('storage', refresh);
-      window.removeEventListener('moms-pathshala:cloud-hydrated', refresh);
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener('moms-pathshala:journey-updated', refresh);
-    };
-  }, [storageKey]);
 
   const filteredRows = tableRows.filter((row) => {
     if (activeViewPredicate && !activeViewPredicate(row, columns)) return false;

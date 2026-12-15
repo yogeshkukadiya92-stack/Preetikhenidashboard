@@ -1,5 +1,7 @@
+import { getAuthSession } from '../data/auth.js';
+import { useStoredState } from '../components/useStoredState.js';
 import { buildTreatmentData } from '../data/treatmentSections.js';
-import { commitTreatment } from '../data/cloudStore.js';
+import { commitTreatment, commitVisitPayment } from '../data/cloudStore.js';
 import { installmentPayment } from '../data/installmentPayment.js';
 import Installments from '../components/Installments.jsx';
 import { collectReports, combineInvestigation, INVESTIGATION_REPORTS } from '../data/investigationReports.js';
@@ -758,6 +760,34 @@ function normalizeJourneyRecord(record) {
   return { visits: [legacyVisit], activeVisitId: legacyVisit.id };
 }
 
+// PostgreSQL JSONB can reorder object keys on a refresh.
+function sameRecord(left, right) {
+  const sorted = (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value;
+  return JSON.stringify(left, sorted) === JSON.stringify(right, sorted);
+}
+
+// A failed or interrupted save can be reopened on this device. Never submit a
+// draft automatically or restore it over a newer server record.
+function saveRecoveryCopy(key, original, form) {
+  const raw = JSON.stringify({ original, form, savedAt: Date.now() });
+  try { window.localStorage.setItem(key, raw); }
+  catch { return null; }
+  return () => {
+    if (window.localStorage.getItem(key) === raw) window.localStorage.removeItem(key);
+  };
+}
+
+function recoverSubmission(key, original) {
+  const draft = loadValue(key, null);
+  if (!draft) return null;
+  if (Date.now() - draft.savedAt > 7 * 86400000 || !sameRecord(draft.original, original)) {
+    window.localStorage.removeItem(key);
+    return null;
+  }
+  return draft.form;
+}
+
 function nextInvoice(rows = []) {
   const highest = rows.reduce((max, row) => {
     const value = Array.isArray(row) ? row[1] : row?.invoice;
@@ -1019,7 +1049,13 @@ export function ClientJourneyPage() {
   const followUpService = serviceOptions.includes('Follow-up') ? 'Follow-up' : defaultService;
   const [clients, setClients] = useState(() => loadValue(clientsKey, []));
   const [appointments, setAppointments] = useState(() => normalizeAppointments(loadValue(appointmentsKey, [])));
-  const [journeys, setJourneys] = useState(() => loadValue(journeysKey, {}));
+  const [journeys, displayJourneys] = useState(() => loadValue(journeysKey, {}));
+  // Persist user edits only. Rendering a cloud refresh must never enqueue a write.
+  const setJourneys = change => {
+    const next = change(loadValue(journeysKey, {}));
+    window.localStorage.setItem(journeysKey, JSON.stringify(next));
+    displayJourneys(next);
+  };
   const [selectedClient, setSelectedClient] = useState(() => searchParams.get('client') ?? '');
   const [selectedVisitId, setSelectedVisitId] = useState('');
   const [timelineService, setTimelineService] = useState('');
@@ -1045,7 +1081,7 @@ export function ClientJourneyPage() {
     if (consultationSections[0]) setConsultation(consultationSections[0]);
   }, [consultationSections]);
   const [sectionDoctorNoteChoices, setSectionDoctorNoteChoices] = useState({});
-  const [consultationTemplates, setConsultationTemplates] = useState(() => loadValue(consultationTemplatesKey, []));
+  const [consultationTemplates, setConsultationTemplates] = useStoredState(consultationTemplatesKey, () => loadValue(consultationTemplatesKey, []));
   const [consultationTemplateName, setConsultationTemplateName] = useState('');
   const [selectedConsultationTemplate, setSelectedConsultationTemplate] = useState('');
   const [treatmentTemplates, setTreatmentTemplates] = useState(() => loadValue(treatmentTemplatesKey, currentBranch === 'Main Branch' ? loadValue('ayurflow:treatment-templates:v1', []) : []));
@@ -1055,7 +1091,7 @@ export function ClientJourneyPage() {
   const [pastTreatmentApplied, setPastTreatmentApplied] = useState(false);
   const customDoctorNotesKey = branchKey('consultation-custom-doctor-notes:v1');
   const [doctorNoteChoice, setDoctorNoteChoice] = useState('');
-  const [customDoctorNotes, setCustomDoctorNotes] = useState(() => loadValue(customDoctorNotesKey, []));
+  const [customDoctorNotes, setCustomDoctorNotes] = useStoredState(customDoctorNotesKey, () => loadValue(customDoctorNotesKey, []));
   const [pregnancyHistoryOpen, setPregnancyHistoryOpen] = useState(false);
   const [pregnancyHistoryForm, setPregnancyHistoryForm] = useState(() => ({
     date: currentSlot().date,
@@ -1084,6 +1120,9 @@ export function ClientJourneyPage() {
   const [medicineCatalogRevision, setMedicineCatalogRevision] = useState(0);
   const [paymentDraft, setPaymentForm] = useState({ invoice: '', amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
   const originalPayment = useRef(null);
+  const paymentTarget = useRef(null);
+  const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
   const schedule = installmentPayment(paymentDraft);
   const paymentForm = schedule?.payment ?? paymentDraft;
   const [followupForm, setFollowupForm] = useState(() => ({ date: addDays(7), time: currentSlot().time, notes: '', status: 'Confirmed' }));
@@ -1092,7 +1131,7 @@ export function ClientJourneyPage() {
   const [clinicalPrintNote, setClinicalPrintNote] = useState('');
   const [clinicalPrintSections, setClinicalPrintSections] = useState(() => Object.fromEntries(PRINT_SECTION_OPTIONS.map(([id]) => [id, true])));
   const [clinicalPrintVisitIds, setClinicalPrintVisitIds] = useState([]);
-  const [clinicalPrintTemplates, setClinicalPrintTemplates] = useState(() => loadValue(clinicalPrintTemplatesKey, []));
+  const [clinicalPrintTemplates, setClinicalPrintTemplates] = useStoredState(clinicalPrintTemplatesKey, () => loadValue(clinicalPrintTemplatesKey, []));
   const [clinicalPrintTemplateName, setClinicalPrintTemplateName] = useState('');
   const [selectedClinicalPrintTemplate, setSelectedClinicalPrintTemplate] = useState('');
   const payments = loadValue(paymentsKey, []);
@@ -1162,7 +1201,7 @@ export function ClientJourneyPage() {
   }, []);
 
   useEffect(() => {
-    const refresh = () => setJourneys(loadValue(journeysKey, {}));
+    const refresh = () => displayJourneys(loadValue(journeysKey, {}));
     window.addEventListener('storage', refresh);
     window.addEventListener('moms-pathshala:journey-updated', refresh);
     return () => {
@@ -1172,25 +1211,12 @@ export function ClientJourneyPage() {
   }, [journeysKey]);
 
   useEffect(() => {
-    window.localStorage.setItem(journeysKey, JSON.stringify(journeys));
     const pending = pendingDietDraftClear.current;
     if (pending && normalizeJourneyRecord(journeys[pending.client]).visits.some((visit) => visit.dietPlanData === pending.plan)) {
       clearDietDraft(pending.key, pending.form);
       pendingDietDraftClear.current = null;
     }
   }, [journeys, journeysKey]);
-
-  useEffect(() => {
-    window.localStorage.setItem(consultationTemplatesKey, JSON.stringify(consultationTemplates));
-  }, [consultationTemplates, consultationTemplatesKey]);
-
-  useEffect(() => {
-    window.localStorage.setItem(clinicalPrintTemplatesKey, JSON.stringify(clinicalPrintTemplates));
-  }, [clinicalPrintTemplates, clinicalPrintTemplatesKey]);
-
-  useEffect(() => {
-    window.localStorage.setItem(customDoctorNotesKey, JSON.stringify(customDoctorNotes));
-  }, [customDoctorNotes, customDoctorNotesKey]);
 
   useEffect(() => {
     if (!formOptions.length) return;
@@ -1397,9 +1423,6 @@ export function ClientJourneyPage() {
     };
     return { complaint: optionsFor('complaint'), notes: optionsFor('notes') };
   }, [journeys, consultationTemplates]);
-  useEffect(() => {
-    setSelectedVisitId(defaultActiveVisitId);
-  }, [defaultActiveVisitId, selectedClient]);
   const selectedClientPhone = normalizePhoneNumber(clientMobile(selectedClientRecord));
   const phoneSharedByPatients = selectedClientPhone && clients.filter((row) => normalizePhoneNumber(clientMobile(row)) === selectedClientPhone).length > 1;
   const selectedWeightUpdates = patientFormUpdates
@@ -2190,6 +2213,12 @@ export function ClientJourneyPage() {
   };
 
   const nextAction = () => STAGES.find(([id]) => id !== 'diet' && !stageDone(id))?.[0] ?? 'completed';
+  const recoveryKey = stage => 'visit-draft:v1:' + JSON.stringify([
+    getAuthSession()?.email, currentBranch, clientId(selectedClientRecord) || selectedClient,
+    activeVisitId || currentSlot().date, stage,
+  ]);
+  const recoveryMessage = 'Restored an unconfirmed entry from this browser. Review it before saving.';
+
   const openStageModal = (stage) => {
     if (stage === 'consultation') {
       openConsultation();
@@ -2199,8 +2228,9 @@ export function ClientJourneyPage() {
       setAppointmentForm(journey.appointmentData ?? { mobile: clientMobile(selectedClientRecord), ...currentSlot(), type: defaultService, status: 'Pending' });
     }
     if (stage === 'treatment') {
-      treatmentTarget.current = { journeysKey, selectedClient, activeVisitId, id: activeVisitId || `visit-${Date.now()}` };
-      const savedTreatment = journey.treatmentData;
+      treatmentTarget.current = { data: journey.treatmentData, journeysKey, selectedClient, activeVisitId, id: activeVisitId || `visit-${Date.now()}` };
+      const recovered = recoverSubmission(recoveryKey('treatment'), journey.treatmentData);
+      const savedTreatment = recovered ? { sections: recovered } : journey.treatmentData;
       if (savedTreatment) {
         const sections = treatmentSectionsFromData(savedTreatment);
         setTreatmentSections(sections);
@@ -2234,7 +2264,7 @@ export function ClientJourneyPage() {
           setTreatmentMedicineRows(defaultSections[0].medicines);
         }
       }
-      setTreatmentSaveError('');
+      setTreatmentSaveError(recovered ? recoveryMessage : '');
       setSelectedPastTreatmentService(pastTreatmentOptions[0]?.service ?? '');
       setPastTreatmentApplied(false);
     }
@@ -2259,8 +2289,11 @@ export function ClientJourneyPage() {
     }
     if (stage === 'payment' || stage === 'billing') {
       const saved = payments.find(row => journey.paymentData?.invoice && row.invoice === journey.paymentData.invoice && row.client === selectedClient) ?? journey.paymentData;
+      paymentTarget.current = { journeysKey, selectedClient, activeVisitId, id: activeVisitId || `visit-${Date.now()}`, data: journey.paymentData };
       originalPayment.current = saved;
-      setPaymentForm(saved ?? { invoice: nextInvoice(payments), amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
+      const recovered = recoverSubmission(recoveryKey('billing'), saved);
+      setPaymentError(recovered ? recoveryMessage : '');
+      setPaymentForm(recovered ?? saved ?? { invoice: nextInvoice(payments), amount: '', paidAmount: '', pendingAmount: '', status: 'Paid', paidOn: new Date().toISOString().slice(0, 10) });
     }
     setStageModal(stage);
   };
@@ -2490,7 +2523,14 @@ export function ClientJourneyPage() {
     setStageModal('');
   };
 
-  const saveTreatment = async () => {
+  function checkVisitEdit(records, target, field) {
+    const visit = normalizeJourneyRecord(records?.[selectedClient]).visits.find(item => item.id === target.id);
+    if (!sameRecord(visit?.[field], target.data)) {
+      throw Error('This visit was edited elsewhere. Review the latest entry before replacing it.');
+    }
+  }
+
+  const saveTreatment = async (retry = false) => {
     const treatmentData = buildTreatmentData(treatmentSections);
     if (!treatmentData) {
       setTreatmentSaveError('Add a treatment goal or at least one medicine before saving.');
@@ -2525,9 +2565,11 @@ export function ClientJourneyPage() {
       [client, service, goal, duration, medicine, dose, timing, status, ...metadata]);
     const remainingPlans = plans.filter(row => !belongsToVisit(row));
     const additions = visitPlans.filter(row => !remainingPlans.some(plan => JSON.stringify(plan) === JSON.stringify(row)));
+    const clearRecovery = saveRecoveryCopy(recoveryKey('treatment'), target.data, treatmentSections);
     setSavingTreatment(true);
     try {
       const expectedJourneys = JSON.parse(window.localStorage.getItem(journeysKey));
+      checkVisitEdit(expectedJourneys, target, 'treatmentData');
       const expectedOperations = JSON.parse(window.localStorage.getItem(operationsKey));
       const current = expectedOperations ?? {};
       const existingRows = Array.isArray(current.treatments) ? current.treatments.filter(row => !belongsToVisit(row)) : [];
@@ -2539,9 +2581,11 @@ export function ClientJourneyPage() {
         { key: journeysKey, expected: expectedJourneys, value: nextJourneys },
         { key: operationsKey, expected: expectedOperations, value: { ...current, treatments: [...extraRows, ...existingRows] } },
       ]);
+      clearRecovery?.();
       setSelectedVisitId(target.id);
     } catch (error) {
-      setTreatmentSaveError(error.message);
+      if (error.conflict && retry !== true) return await saveTreatment(true);
+      setTreatmentSaveError(clearRecovery ? error.message : error.message + ' No recovery copy available. Keep this form open.');
       return;
     } finally {
       setSavingTreatment(false);
@@ -2728,16 +2772,49 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
     }
   };
 
-  const savePayment = () => {
-    if (!paymentForm.amount || schedule?.error) return;
+  const savePayment = async () => {
+    if (savingPayment || !paymentForm.amount || schedule?.error) return;
+    const target = paymentTarget.current;
+    if (!selectedClient || target?.journeysKey !== journeysKey || target.selectedClient !== selectedClient || target.activeVisitId !== activeVisitId) {
+      setPaymentError('The selected visit changed. Check the patient and visit before saving.');
+      return;
+    }
     const previousPaid = parsePaymentAmount(originalPayment.current?.paidAmount);
     if (previousPaid > parsePaymentAmount(paymentForm.paidAmount)
       && !window.confirm('Reduce the recorded payment from ₹' + previousPaid + ' to ₹' + (paymentForm.paidAmount || 0) + '? Check that all advances are included.')) return;
-    const current = loadValue(paymentsKey, []);
-    const row = normalizeJourneyPayment({ client: selectedClient, clientId: clientId(selectedClientRecord), ...paymentForm });
-    window.localStorage.setItem(paymentsKey, JSON.stringify([row, ...current.filter(item => item.invoice !== row.invoice || item.client !== row.client)]));
-    updateJourney({ billing: true, paymentData: row, paidAt: new Date().toISOString() });
-    setStageModal('');
+    const clearRecovery = saveRecoveryCopy(recoveryKey('billing'), originalPayment.current, paymentDraft);
+    setSavingPayment(true);
+    setPaymentError('');
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const current = loadValue(paymentsKey, []);
+        const expected = JSON.parse(window.localStorage.getItem(journeysKey));
+        checkVisitEdit(expected, target, 'paymentData');
+        const saved = originalPayment.current;
+        const invoice = saved?.invoice || nextInvoice(current);
+        const existing = current.find(item => item.invoice === invoice && item.client === selectedClient);
+        if (existing && !sameRecord(existing, saved)) throw Error('This invoice changed elsewhere. Review the latest payment first.');
+        const row = normalizeJourneyPayment({ ...paymentForm, invoice, client: selectedClient, clientId: clientId(selectedClientRecord) });
+        const value = withVisitChanges(expected ?? {}, target.id, journey, {
+          billing: true, paymentData: row, paidAt: new Date().toISOString(),
+        });
+        try {
+          await commitVisitPayment(paymentsKey, current, [row, ...current.filter(item => item !== existing)], {
+            key: journeysKey, expected, value,
+          });
+          break;
+        } catch (error) {
+          if (!error.conflict || attempt) throw error;
+        }
+      }
+      clearRecovery?.();
+      setSelectedVisitId(target.id);
+      setStageModal('');
+    } catch (error) {
+      setPaymentError(clearRecovery ? error.message : error.message + ' No recovery copy available. Keep this form open.');
+    } finally {
+      setSavingPayment(false);
+    }
   };
 
   const saveFollowup = () => {
@@ -2832,7 +2909,10 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                     key={id || name}
                     onClick={() => {
                       setSelectedClient(name);
-                      if (name !== selectedClient) setTimelineService('');
+                      if (name !== selectedClient) {
+                        setSelectedVisitId('');
+                        setTimelineService('');
+                      }
                       setShowMobileList(false);
                     }}
                   >
@@ -3616,7 +3696,9 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
       )}
 
       {stageModal === 'billing' && (
-        <JourneyModal title="Add Payment" client={selectedClient} onClose={() => setStageModal('')} onSave={savePayment} saveDisabled={Boolean(schedule?.error) || !paymentForm.amount} saveError={schedule?.error} saveLabel="Save Payment">
+        <JourneyModal title="Add Payment" client={selectedClient} onClose={() => !savingPayment && setStageModal('')} onSave={savePayment}
+          saveDisabled={savingPayment || Boolean(schedule?.error) || !paymentForm.amount}
+          saveError={schedule?.error || paymentError} saveLabel={savingPayment ? 'Saving…' : 'Save Payment'}>
           <div className="quick-preset-row">
             {PAYMENT_AMOUNTS.map((amount) => <button className="pill" type="button" key={amount} onClick={() => setPaymentForm((value) => ({ ...value, amount, paidAmount: value.status === 'Paid' ? amount : value.paidAmount, pendingAmount: calculatePaymentPending(amount, value.status === 'Paid' ? amount : value.paidAmount, value.status) }))}>Rs {amount}</button>)}
           </div>

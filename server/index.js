@@ -1,4 +1,5 @@
-import { isTreatmentKey, saveTreatments } from './treatmentHistory.js';
+import { persistState, StateConflict } from './mergeState.js';
+import { isTreatmentKey, saveTreatments, saveVisitPayment } from './treatmentHistory.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -334,7 +335,7 @@ app.get('/api/app-state', requireIdentity, asyncHandler(async (request, response
       'select key, value, updated_at from app_state where branch = $1 and left(key, length($2)) = $2 order by key',
       [WORKSPACE_BRANCH, `moms-pathshala:${request.identity.branch}:`],
     );
-  response.json(result.rows.filter((row) => mayAccessKey(request.identity, row.key)));
+  response.set('Cache-Control', 'no-store').json(result.rows.filter((row) => mayAccessKey(request.identity, row.key)));
 }));
 
 app.get('/api/treatment-history/:key', requireIdentity, asyncHandler(async (request, response) => {
@@ -346,6 +347,24 @@ app.get('/api/treatment-history/:key', requireIdentity, asyncHandler(async (requ
     'SELECT id, entry, archived_at FROM treatment_history WHERE branch=$1 AND key=$2 ORDER BY id DESC',
     [WORKSPACE_BRANCH, key]);
   response.set('Cache-Control', 'no-store').json(result.rows);
+}));
+
+app.put('/api/visit-payment/:key', requireIdentity, asyncHandler(async (request, response) => {
+  const db = getPool();
+  if (!db) return response.sendStatus(503);
+  const key = request.params.key;
+  const suffix = 'ayurflow-payments:rows:v3';
+  const { expected, value, linked } = request.body ?? {};
+  const journey = linked?.[0];
+  const record = data => data && typeof data === 'object' && !Array.isArray(data);
+  if (!key.startsWith('moms-pathshala:') || !key.endsWith(':' + suffix)
+    || !Array.isArray(value) || !(expected === null || Array.isArray(expected))
+    || !Array.isArray(linked) || linked.length !== 1
+    || journey?.key !== key.slice(0, -suffix.length) + 'client-journeys:v1'
+    || !record(journey.value) || !(journey.expected === null || record(journey.expected))) return response.sendStatus(400);
+  if (![key, journey.key].every(k => mayAccessKey(request.identity, k, true))) return response.sendStatus(403);
+  const saved = await saveVisitPayment(db, WORKSPACE_BRANCH, key, value, expected, journey);
+  response.status(saved ? 204 : 409).end();
 }));
 
 app.put('/api/app-state/:key', requireIdentity, asyncHandler(async (request, response) => {
@@ -383,6 +402,15 @@ app.put('/api/app-state/:key', requireIdentity, asyncHandler(async (request, res
     }
     const saved = await saveTreatments(db, WORKSPACE_BRANCH, key, value, expected, fallback, linked);
     return response.status(saved ? 204 : 409).end();
+  }
+  if (Object.hasOwn(request.body, 'base')) {
+    try {
+      const merged = await persistState(db, WORKSPACE_BRANCH, key, request.body.base, value);
+      return response.json({ value: merged });
+    } catch (error) {
+      if (error instanceof StateConflict) return response.sendStatus(409);
+      throw error;
+    }
   }
   await db.query(
     `insert into app_state (branch, key, value, updated_at)

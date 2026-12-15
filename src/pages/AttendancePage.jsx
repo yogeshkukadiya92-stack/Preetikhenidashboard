@@ -1,3 +1,4 @@
+import { useStoredState } from '../components/useStoredState.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Card, StatusPill } from '../components/ui.jsx';
 import { useBranch } from '../context/BranchContext.jsx';
@@ -249,8 +250,8 @@ export function AttendancePage() {
   const formsKey = branchKey('attendance-forms:v1');
   const patientsKey = branchKey('ayurflow-clients:rows:v3');
 
-  const [sessions, setSessions] = useState(() => loadValue(sessionsKey, []));
-  const [attendanceForms, setAttendanceForms] = useState(() => loadValue(formsKey, []));
+  const [sessions, setSessions] = useStoredState(sessionsKey, () => loadValue(sessionsKey, []));
+  const [attendanceForms, setAttendanceForms] = useStoredState(formsKey, () => loadValue(formsKey, []));
   const [sessionForm, setSessionForm] = useState(() => ({
     title: '',
     group: 'Students',
@@ -301,29 +302,6 @@ export function AttendancePage() {
   const totalMarked = sessions.reduce((sum, session) => sum + session.records.length, 0);
   const totalPresent = sessions.reduce((sum, session) => sum + session.records.filter((record) => ['Present', 'Late'].includes(record.status)).length, 0);
   const currentPresent = roster.filter((record) => record.status === 'Present').length;
-
-  useEffect(() => {
-    try { window.localStorage.setItem(sessionsKey, JSON.stringify(sessions)); }
-    catch { setMessage('Attendance could not be saved. Browser storage is unavailable.'); }
-  }, [sessions, sessionsKey]);
-
-  useEffect(() => {
-    try { window.localStorage.setItem(formsKey, JSON.stringify(attendanceForms)); }
-    catch { setMessage('Attendance forms could not be saved. Browser storage is unavailable.'); }
-  }, [attendanceForms, formsKey]);
-
-  useEffect(() => {
-    const refresh = () => {
-      setSessions(loadValue(sessionsKey, []));
-      setAttendanceForms(loadValue(formsKey, []));
-    };
-    window.addEventListener('storage', refresh);
-    window.addEventListener('moms-pathshala:cloud-hydrated', refresh);
-    return () => {
-      window.removeEventListener('storage', refresh);
-      window.removeEventListener('moms-pathshala:cloud-hydrated', refresh);
-    };
-  }, [formsKey, sessionsKey]);
 
   // Live synchronisation of public submissions while taking attendance
   useEffect(() => {

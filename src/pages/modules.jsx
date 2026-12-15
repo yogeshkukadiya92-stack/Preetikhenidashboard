@@ -1,3 +1,4 @@
+import { useStoredState } from '../components/useStoredState.js';
 import { commitTreatment, treatmentHistory } from '../data/cloudStore.js';
 import Installments, { missingInstallmentDate } from '../components/Installments.jsx';
 import { sortMeals } from '../data/sortMeals.js';
@@ -696,18 +697,18 @@ function ImportExportModule({
   const storageKey = branchKey(`${filenameBase}:rows:v3`);
   const paymentsStorageKey = branchKey('ayurflow-payments:rows:v3');
   const registrationAppointmentsKey = branchKey('Appointments:rows:v3');
-  const [rows, setRows] = useState(() => {
+  const [editOpen, setEditOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [rows, setRows, prepareRows, showRows] = useStoredState(storageKey, () => {
     const fallback = isMainBranch ? loadSavedArray(legacyStorageKey, seedRows) : [];
     const parsedRows = loadSavedArray(storageKey, fallback).map((row) => parseRow(row));
     return isClientModule ? assignMissingClientIds(parsedRows, rowToValues) : parsedRows;
-  });
+  }, undefined, editOpen || addOpen);
   const [preview, setPreview] = useState([]);
   const [uploadName, setUploadName] = useState('No file selected');
   const [message, setMessage] = useState('Ready to import or export data.');
   const [modalOpen, setModalOpen] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
   const [draftRecord, setDraftRecord] = useState(() => Object.fromEntries(headers.map((header) => [header, ''])));
-  const [editOpen, setEditOpen] = useState(false);
   const [editIndex, setEditIndex] = useState(-1);
   const [editRecord, setEditRecord] = useState(() => Object.fromEntries(headers.map((header) => [header, ''])));
   const [draftMatchedIndex, setDraftMatchedIndex] = useState(-1);
@@ -726,20 +727,6 @@ function ImportExportModule({
   const [activeFilter, setActiveFilter] = useState(filterPresets[0]?.column ?? '');
   const bannerFileInputRef = useRef(null);
   const handledAddRecordAction = useRef('');
-  const hasMountedRows = useRef(false);
-
-  useEffect(() => {
-    if (!hasMountedRows.current) {
-      hasMountedRows.current = true;
-      return;
-    }
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(rows));
-    } catch {
-      setMessage('Local browser storage is full or blocked.');
-    }
-  }, [rows, storageKey]);
-
   const dismissAddRecord = () => {
     if (isClientModule && searchParams.get('action') === 'add' && state?.openedFromPatientJourney) {
       navigate(-1);
@@ -968,7 +955,8 @@ function ImportExportModule({
           nextPayments = [payment, ...currentPayments];
         }
       }
-      const writes = [[storageKey, JSON.stringify(nextRows)]];
+      const mergedRows = prepareRows(nextRows);
+      const writes = [[storageKey, JSON.stringify(mergedRows)]];
       if (nextPayments) writes.push([paymentsStorageKey, JSON.stringify(nextPayments)]);
       if (isClientModule && bookRegistrationAppointment) {
         const values = rowToValues(recordToSave);
@@ -999,7 +987,7 @@ function ImportExportModule({
         });
         throw error;
       }
-      setRows(nextRows);
+      showRows(mergedRows);
       setDraftMatchedIndex(-1);
       setSelectedRowIndexes(new Set());
       setAddOpen(false);
@@ -1054,7 +1042,6 @@ function ImportExportModule({
     }
     try {
       const nextRows = rows.map((row, index) => (index === editIndex ? normalized : row));
-      window.localStorage.setItem(storageKey, JSON.stringify(nextRows));
       setRows(nextRows);
     } catch (error) {
       const message = error?.name === 'QuotaExceededError'
@@ -1528,9 +1515,9 @@ export function CRMPage() {
   const { branchKey } = useBranch();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState('leads');
-  const [manualLeads, setManualLeads] = useState(() => loadSavedArray(branchKey('crm:leads:v4')));
-  const [editingIndex, setEditingIndex] = useState(null);
   const [leadModalOpen, setLeadModalOpen] = useState(false);
+  const [manualLeads, setManualLeads] = useStoredState(branchKey('crm:leads:v4'), () => loadSavedArray(branchKey('crm:leads:v4')), undefined, leadModalOpen);
+  const [editingIndex, setEditingIndex] = useState(null);
   const [showLeads, setShowLeads] = useState(true);
   const [preview, setPreview] = useState([]);
   const [uploadName, setUploadName] = useState('No file selected');
@@ -1538,7 +1525,6 @@ export function CRMPage() {
   const [dropActive, setDropActive] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
-  const hasMountedLeads = useRef(false);
   const [leadForm, setLeadForm] = useState({
     name: '',
     source: 'Website',
@@ -1580,18 +1566,6 @@ export function CRMPage() {
     resetLeadForm();
     setLeadModalOpen(true);
   };
-
-  useEffect(() => {
-    if (!hasMountedLeads.current) {
-      hasMountedLeads.current = true;
-      return;
-    }
-    try {
-      window.localStorage.setItem(branchKey('crm:leads:v4'), JSON.stringify(manualLeads));
-    } catch {
-      setMessage('Local browser storage is full or blocked.');
-    }
-  }, [branchKey, manualLeads]);
 
   useEffect(() => {
     if (searchParams.get('action') !== 'add') return;
@@ -3035,12 +3009,12 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
   const [editRow, setEditRow] = useState([]);
   const fixedMedicineStorageKey = branchKey(`${title}:treatment-medicines:v2`);
   const legacyMedicineStorageKey = `ayurflow:${title}:treatment-medicines:v2`;
-  const [fixedMedicineByService, setFixedMedicineByService] = useState(() => loadSavedObject(fixedMedicineStorageKey, isMainBranch ? loadSavedObject(legacyMedicineStorageKey, {}) : {}));
+  const [fixedMedicineByService, setFixedMedicineByService] = useStoredState(fixedMedicineStorageKey, () => loadSavedObject(fixedMedicineStorageKey, isMainBranch ? loadSavedObject(legacyMedicineStorageKey, {}) : {}));
   const [rxDraft, setRxDraft] = useState([{ medicine: '', dose: '', timing: 'Morning', schedule: 'Daily' }]);
   const storageKey = branchKey(`${title}:tabs:v3`);
   const serviceCatalogStorageKey = branchKey('Services:rows:v3');
   const legacyStorageKey = `ayurflow:${title}:tabs:v3`;
-  const [rowsByTab, setRowsByTab] = useState(() => {
+  const [rowsByTab, setRowsByTab] = useStoredState(storageKey, () => {
     const fallbackTabs = isMainBranch
       ? loadSavedObject(legacyStorageKey, Object.fromEntries(tabs.map((tab) => [tab.id, tab.rows])))
       : Object.fromEntries(tabs.map((tab) => [tab.id, []]));
@@ -3058,7 +3032,12 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
       }),
       treatments: mergeUniqueRows(sharedTreatments, savedTabs.treatments ?? []),
     };
-  });
+  }, (next, previous) => {
+    window.localStorage.setItem(storageKey, JSON.stringify(next));
+    if (title === 'Operations' && next.services !== previous.services) {
+      window.localStorage.setItem(serviceCatalogStorageKey, JSON.stringify(next.services ?? []));
+    }
+  }, editOpen || addOpen, title === 'Operations' ? [treatmentPlansKey, serviceCatalogStorageKey] : []);
   const importInputRef = useRef(null);
   const handledHubAddAction = useRef('');
 
@@ -3114,22 +3093,6 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
   const scheduleOptions = ['Morning', 'Afternoon', 'Evening', 'Night'];
   const frequencyOptions = ['Daily', 'Alternate Day', 'Weekly', 'SOS'];
 
-  useEffect(() => {
-    if (title !== 'Operations') return;
-    const syncSharedTreatments = event => {
-      if (event.key !== treatmentPlansKey || !event.newValue) return;
-      const shared = loadSavedArray(treatmentPlansKey, []).map(treatmentPlanToOperationRow);
-      const previous = JSON.parse(event.oldValue || '[]').map(treatmentPlanToOperationRow);
-      setRowsByTab(current => ({
-        ...current,
-        treatments: mergeUniqueRows(shared, (current.treatments || []).filter(row =>
-          !previous.some(item => JSON.stringify(row) === JSON.stringify(item)))),
-      }));
-    };
-    window.addEventListener('storage', syncSharedTreatments);
-    return () => window.removeEventListener('storage', syncSharedTreatments);
-  }, [title, treatmentPlansKey]);
-
   const saveOperationTreatments = async (rows, original) => {
     const plans = loadSavedArray(treatmentPlansKey, isMainBranch ? loadSavedArray(TREATMENT_PLANS_KEY, []) : []);
     const next = [...plans];
@@ -3146,46 +3109,7 @@ function ModuleHubPage({ title, description, tabs, defaultTab }) {
     }
   };
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(rowsByTab));
-      if (title === 'Operations') {
-        window.localStorage.setItem(serviceCatalogStorageKey, JSON.stringify(rowsByTab.services ?? []));
-      }
-    } catch {
-      setMessage('Local browser storage is full or blocked.');
-    }
-  }, [rowsByTab, serviceCatalogStorageKey, storageKey, title, treatmentPlansKey]);
 
-  useEffect(() => {
-    if (title !== 'Operations') return undefined;
-    const refreshServices = () => setRowsByTab((current) => ({
-      ...current,
-      services: loadServiceCatalog({
-        key: serviceCatalogStorageKey,
-        isMainBranch,
-        defaults: services,
-        fallbackRows: current.services ?? [],
-      }),
-    }));
-    const handleStorage = (event) => {
-      if (event.key === serviceCatalogStorageKey) refreshServices();
-    };
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('moms-pathshala:cloud-hydrated', refreshServices);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('moms-pathshala:cloud-hydrated', refreshServices);
-    };
-  }, [isMainBranch, serviceCatalogStorageKey, title]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(fixedMedicineStorageKey, JSON.stringify(fixedMedicineByService));
-    } catch {
-      setMessage('Local browser storage is full or blocked.');
-    }
-  }, [fixedMedicineByService, fixedMedicineStorageKey]);
 
 
   const filteredRows = activeRows.filter((row) => {
@@ -4188,7 +4112,7 @@ function makeBlankField() { return { id: makeUid(), type: 'text', label: '', pla
 
 function LegacyFormsPage() {
   const [view, setView] = useState('list');
-  const [forms, setForms] = useState(() => loadSavedState('ayurflow:forms:v1', []));
+  const [forms, setForms] = useStoredState('ayurflow:forms:v1', () => loadSavedState('ayurflow:forms:v1', []));
   const [editingId, setEditingId] = useState(null);
   const [previewId, setPreviewId] = useState(null);
   const [previewAnswers, setPreviewAnswers] = useState({});
@@ -4197,10 +4121,6 @@ function LegacyFormsPage() {
   const [fDesc, setFDesc] = useState('');
   const [fStatus, setFStatus] = useState('Draft');
   const [fFields, setFFields] = useState([makeBlankField()]);
-
-  useEffect(() => {
-    try { window.localStorage.setItem('ayurflow:forms:v1', JSON.stringify(forms)); } catch {}
-  }, [forms]);
 
   const startCreate = () => {
     setEditingId(null); setFTitle(''); setFDesc(''); setFStatus('Draft');
@@ -4626,7 +4546,7 @@ export function TreatmentPlansPage() {
   const [plans, setPlans] = useState(() => loadSavedArray(PLANS_KEY, isMainBranch ? loadSavedArray(TREATMENT_PLANS_KEY, []) : []));
   const [templates, setTemplates] = useState(() => loadSavedArray(TEMPLATES_KEY, isMainBranch ? loadSavedArray('ayurflow:treatment-templates:v1', []) : []));
   const [dietPlans, setDietPlans] = useState(() => loadSavedArray(DIET_PLANS_KEY, []));
-  const [dietTemplates, setDietTemplates] = useState(() => loadSavedArray(DIET_TEMPLATES_KEY, []));
+  const [dietTemplates, setDietTemplates] = useStoredState(DIET_TEMPLATES_KEY, () => loadSavedArray(DIET_TEMPLATES_KEY, []));
   const medicineCatalog = useMemo(() => {
     const operations = loadSavedObject(branchKey('Operations:tabs:v3'), isMainBranch ? loadSavedObject('ayurflow:Operations:tabs:v3', {}) : {});
     return (Array.isArray(operations.medicines) ? operations.medicines : []).map((row) => Array.isArray(row)
@@ -4665,7 +4585,6 @@ export function TreatmentPlansPage() {
   const [toastMessage, setToastMessage] = useState('');
   const [dietPdfMessage, setDietPdfMessage] = useState('');
   const [dietWhatsAppUrl, setDietWhatsAppUrl] = useState('');
-  const hasMountedDietTemplates = useRef(false);
   const [history, setHistory] = useState([]);
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState('');
@@ -4730,14 +4649,6 @@ export function TreatmentPlansPage() {
     const recovered = isPlan && entry[8]?.treatmentVisit ? entry.slice(0, 8) : entry;
     if (await persist(key, [recovered, ...current], 'Restored successfully.')) setActiveTab(isPlan ? 'plans' : 'templates');
   };
-
-  useEffect(() => {
-    if (!hasMountedDietTemplates.current) {
-      hasMountedDietTemplates.current = true;
-      return;
-    }
-    try { window.localStorage.setItem(DIET_TEMPLATES_KEY, JSON.stringify(dietTemplates)); } catch {}
-  }, [dietTemplates, DIET_TEMPLATES_KEY]);
 
   const applyTemplate = (template) => {
     setPlanForm((f) => ({ ...f, service: template.service, goal: template.goal, duration: template.duration, medicine: template.medicine, dose: template.dose, timing: template.timing }));
@@ -5827,27 +5738,21 @@ export function MedicinesPage() {
   const isMainBranch = currentBranch === 'Main Branch';
   const catalogStorageKey = branchKey('Operations:tabs:v3');
   const medicineHeaders = ['Medicine', 'Category', 'Default Dose', 'Timing'];
-  const [catalog, setCatalog] = useState(() => {
+  const [selectedIndex, setSelectedIndex] = useState(null);
+  const [catalog, setCatalog] = useStoredState(catalogStorageKey, () => {
     const saved = loadSavedObject(catalogStorageKey, isMainBranch ? loadSavedObject('ayurflow:Operations:tabs:v3', {}) : {});
     return Array.isArray(saved.medicines) ? saved.medicines : [];
-  });
+  }, next => {
+    const saved = loadSavedObject(catalogStorageKey, isMainBranch ? loadSavedObject('ayurflow:Operations:tabs:v3', {}) : {});
+    window.localStorage.setItem(catalogStorageKey, JSON.stringify({ ...saved, medicines: next }));
+  }, selectedIndex !== null);
   const [draft, setDraft] = useState({ Medicine: '', Category: '', 'Default Dose': '', Timing: '' });
-  const [selectedIndex, setSelectedIndex] = useState(null);
   const [message, setMessage] = useState('Shared medicine catalog ready.');
   const [importOpen, setImportOpen] = useState(false);
   const [importPreview, setImportPreview] = useState([]);
   const [uploadName, setUploadName] = useState('No file selected');
   const [bulkText, setBulkText] = useState('');
   const medicineImportRef = useRef(null);
-
-  useEffect(() => {
-    try {
-      const saved = loadSavedObject(catalogStorageKey, isMainBranch ? loadSavedObject('ayurflow:Operations:tabs:v3', {}) : {});
-      window.localStorage.setItem(catalogStorageKey, JSON.stringify({ ...saved, medicines: catalog }));
-    } catch {
-      setMessage('Local browser storage is full or blocked.');
-    }
-  }, [catalog, catalogStorageKey, isMainBranch]);
 
   const save = () => {
     if (!draft.Medicine.trim()) {

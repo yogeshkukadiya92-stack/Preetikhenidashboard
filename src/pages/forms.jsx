@@ -1049,7 +1049,16 @@ function FieldInspector({ field, allFields, onChange, onAddOption, onUpdateOptio
 }
 
 export function FormsPage() {
-  const [forms, setForms] = useState(loadForms);
+  const [forms, displayForms] = useState(loadForms);
+  const setForms = change => {
+    const next = typeof change === 'function' ? change(loadForms()) : change;
+    if (!saveForms(next)) {
+      setMessage('Browser storage is full. Your changes have not been saved.');
+      return false;
+    }
+    displayForms(next);
+    return true;
+  };
   const [view, setView] = useState('list');
   const [builderTab, setBuilderTab] = useState('build');
   const [draftForm, setDraftForm] = useState(null);
@@ -1064,15 +1073,11 @@ export function FormsPage() {
   const inlineResponsesRef = useRef(null);
 
   useEffect(() => {
-    if (!saveForms(forms)) setMessage('Browser storage is full. Export responses or connect the Forms API.');
-  }, [forms]);
-
-  useEffect(() => {
     let cancelled = false;
     const refresh = async () => {
       const result = await loadSharedForms();
       if (cancelled) return;
-      setForms(result.forms);
+      displayForms(result.forms);
       if (result.warning) setMessage('Shared forms could not be refreshed. Showing forms saved on this device.');
     };
     refresh();
@@ -1197,11 +1202,11 @@ export function FormsPage() {
       status,
       updatedAt: new Date().toISOString(),
     };
-    const nextForms = forms.some((form) => form.id === savedForm.id)
-      ? forms.map((form) => (form.id === savedForm.id ? savedForm : form))
-      : [savedForm, ...forms];
-    setForms(nextForms);
-    saveForms(nextForms);
+    const latestForms = loadForms();
+    const nextForms = latestForms.some((form) => form.id === savedForm.id)
+      ? latestForms.map((form) => (form.id === savedForm.id ? savedForm : form))
+      : [savedForm, ...latestForms];
+    if (!setForms(nextForms)) return;
     setDraftForm(savedForm);
     const result = await publishForm(savedForm);
     if (result.warning) setMessage('Saved on this device, but not in the shared workspace. Check the connection and save again.');
@@ -1213,7 +1218,7 @@ export function FormsPage() {
   const toggleStatus = async (form) => {
     const status = form.status === 'Published' ? 'Draft' : 'Published';
     const updated = { ...form, status, updatedAt: new Date().toISOString() };
-    setForms((current) => current.map((item) => (item.id === form.id ? updated : item)));
+    if (!setForms((current) => current.map((item) => (item.id === form.id ? updated : item)))) return;
     const result = await publishForm(updated);
     if (result.warning) setMessage('Status changed on this device, but could not sync to the shared workspace.');
     else setMessage(status === 'Published' ? `${form.title} published and ready to share.` : `${form.title} unpublished and synced.`);
@@ -1230,14 +1235,14 @@ export function FormsPage() {
       updatedAt: new Date().toISOString(),
     });
     duplicate.fields = duplicate.fields.map((field) => ({ ...field, id: makeUid('field'), condition: { ...field.condition, enabled: false, fieldId: '' } }));
-    setForms((current) => [duplicate, ...current]);
+    if (!setForms((current) => [duplicate, ...current])) return;
     const result = await publishForm(duplicate);
     setMessage(result.warning ? 'Form duplicated on this device, but shared sync failed.' : 'Form duplicated as a shared draft.');
   };
 
   const deleteForm = async (form) => {
     if (!window.confirm(`Delete "${form.title}"? Existing responses will remain available in storage.`)) return;
-    setForms((current) => current.filter((item) => item.id !== form.id));
+    if (!setForms((current) => current.filter((item) => item.id !== form.id))) return;
     const result = await deleteSharedForm(form);
     setMessage(result.warning ? 'Form deleted on this device, but shared deletion failed.' : 'Form deleted from the shared workspace.');
   };

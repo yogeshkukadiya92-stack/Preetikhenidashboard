@@ -1,6 +1,14 @@
 export const isTreatmentKey = key => /^moms-pathshala:.+:(Treatment Plans:rows|treatment-templates):v2$/.test(key);
 
-export async function saveTreatments(pool, branch, key, value, expected, fallback, linked = []) {
+export function saveTreatments(pool, branch, key, value, expected, fallback, linked = []) {
+  return saveLinkedRows(pool, branch, key, value, expected, linked, fallback ?? []);
+}
+
+export function saveVisitPayment(pool, branch, key, value, expected, journey) {
+  return saveLinkedRows(pool, branch, key, value, expected, [journey]);
+}
+
+async function saveLinkedRows(pool, branch, key, value, expected, linked, historyFallback) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
@@ -13,7 +21,7 @@ export async function saveTreatments(pool, branch, key, value, expected, fallbac
       await db.query('ROLLBACK');
       return false;
     }
-    // All three views must agree, even when another workstation edits one.
+    // All linked records must agree, even when another workstation edits one.
     for (const change of linked) {
       const params = [branch, change.key, JSON.stringify(change.value)];
       const result = change.expected === null
@@ -25,13 +33,15 @@ export async function saveTreatments(pool, branch, key, value, expected, fallbac
         return false;
       }
     }
-    const before = rows[0]?.value ?? fallback ?? [];
-    // EXCEPT ALL accounts for repeated, identical rows. JSONB ignores object key order.
-    await db.query(`INSERT INTO treatment_history (branch, key, entry)
-      SELECT $1, $2, removed.item FROM (
-        SELECT jsonb_array_elements($3::jsonb) AS item
-        EXCEPT ALL SELECT jsonb_array_elements($4::jsonb)
-      ) removed`, [branch, key, JSON.stringify(before), JSON.stringify(value)]);
+    if (historyFallback !== undefined) {
+      const before = rows[0]?.value ?? historyFallback;
+      // EXCEPT ALL accounts for repeated, identical rows. JSONB ignores object key order.
+      await db.query(`INSERT INTO treatment_history (branch, key, entry)
+        SELECT $1, $2, removed.item FROM (
+          SELECT jsonb_array_elements($3::jsonb) AS item
+          EXCEPT ALL SELECT jsonb_array_elements($4::jsonb)
+        ) removed`, [branch, key, JSON.stringify(before), JSON.stringify(value)]);
+    }
     await db.query(`INSERT INTO app_state (branch,key,value) VALUES ($1,$2,$3::jsonb)
       ON CONFLICT (branch,key) DO UPDATE SET value=excluded.value, updated_at=now()`,
       [branch, key, JSON.stringify(value)]);

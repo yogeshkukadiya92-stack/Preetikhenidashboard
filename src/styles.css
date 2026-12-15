@@ -6599,3 +6599,22 @@ textarea.lead-input,
   color: var(--danger, #a62a2a);
   text-align: right;
 }
+
+.sync-notice {
+  position: fixed;
+  z-index: 10000;
+  inset: 12px auto auto 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: #183f38;
+  color: white;
+  border-radius: 12px;
+  box-shadow: 0 3px 14px #10352d33;
+  font-size: 14px;
+}
+.sync-notice .pill { flex: none; background: white; color: #183f38; }

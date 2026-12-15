@@ -1,3 +1,4 @@
+import SyncNotice from './SyncNotice.jsx';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useEffect, useMemo, useState } from 'react';
 import { BellIcon, CalendarIcon, ChartIcon, ChevronDown, ChevronRight, FileIcon, HomeIcon, MenuIcon, MoneyIcon, SearchIcon, SettingsIcon, UsersIcon } from './icons.jsx';
@@ -316,6 +317,7 @@ export function Layout() {
             </div>
           )}
         </header>
+        <SyncNotice />
         <Outlet key={currentBranch} />
       </main>
     </div>

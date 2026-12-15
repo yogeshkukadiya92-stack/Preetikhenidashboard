@@ -179,22 +179,25 @@ export function saveForms(forms) {
 }
 
 export async function loadSharedForms() {
+  const branch = branchName();
   const localForms = loadForms();
   if (!apiBase) return { forms: localForms, source: 'local' };
   try {
     const payload = await apiRequest('/forms');
+    if (branchName() !== branch) return { forms: loadForms(), source: 'local' };
     const remoteForms = (Array.isArray(payload) ? payload : payload?.forms ?? [])
       .filter((form) => (form.branch || 'Main Branch') === branchName())
       .map(normalizeForm);
     const deletedIds = new Set(remoteForms.filter((form) => form.status === 'Deleted').map((form) => form.id));
+    const latest = loadForms();
     const forms = mergeFormsById(
-      localForms.filter((form) => !deletedIds.has(form.id)),
+      latest.filter((form) => !deletedIds.has(form.id)),
       remoteForms.filter((form) => form.status !== 'Deleted'),
     );
-    saveForms(forms);
+    if (JSON.stringify(latest) !== JSON.stringify(forms)) saveForms(forms);
     return { forms, source: 'api' };
   } catch (error) {
-    return { forms: localForms, source: 'local', warning: error.message };
+    return { forms: loadForms(), source: 'local', warning: error.message };
   }
 }
 
@@ -288,28 +291,8 @@ export async function submitFormResponse(form, answers, respondentEmail = '') {
 
   const current = readJson(RESPONSES_KEY(), []);
   const next = [response, ...(Array.isArray(current) ? current : [])];
-  let localSaved = writeJson(RESPONSES_KEY(), next);
-  if (!localSaved) {
-    const pruned = [response, ...(Array.isArray(current) ? current.slice(0, 15) : [])];
-    localSaved = writeJson(RESPONSES_KEY(), pruned);
-  }
-  if (!localSaved) {
-    const strippedResponse = {
-      ...response,
-      answers: Object.fromEntries(
-        Object.entries(answers).map(([k, v]) => {
-          if (Array.isArray(v)) {
-            return [k, v.map((item) => (item?.dataUrl ? { name: item.name, size: item.size, type: item.type } : item))];
-          }
-          if (v?.dataUrl) {
-            return [k, { name: v.name, size: v.size, type: v.type }];
-          }
-          return [k, v];
-        })
-      ),
-    };
-    localSaved = writeJson(RESPONSES_KEY(), [strippedResponse, ...(Array.isArray(current) ? current.slice(0, 10) : [])]);
-  }
+  // Never prune previously submitted responses or strip uploads to make space.
+  const localSaved = writeJson(RESPONSES_KEY(), next);
   const patientData = applyPatientDataMappings(form, response);
 
   if (!apiBase) {
