@@ -115,3 +115,47 @@ test('offline edits stay queued across refresh, role changes and a later retry',
     await server.close();
   }
 });
+
+test('treatment save retries a failed visit journal and rechecks merged snapshots', async () => {
+  const server = await createServer({ optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false }, appType: 'custom' });
+  const previousFetch = globalThis.fetch;
+  class Storage {
+    getItem(key) { return this[key] ?? null; }
+    setItem(key, value) { this[key] = String(value); }
+    removeItem(key) { delete this[key]; }
+  }
+  globalThis.window = Object.assign(new EventTarget(), { Storage, localStorage: new Storage(), sessionStorage: new Storage(), setTimeout, clearTimeout });
+  const plans = prefix + 'Treatment Plans:rows:v2';
+  const local = { Test: { visits: [{ id: 'one' }] } };
+  const merged = { ...local, Other: { visits: [] } };
+  try {
+    window.sessionStorage.setItem('moms-pathshala:auth-session:v1', JSON.stringify({ email: 'test@example.org', expiresAt: Date.now() + 60000, isAdmin: true }));
+    const cloud = await server.ssrLoadModule('/src/data/cloudStore.js');
+    cloud.installCloudSync();
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+    window.localStorage.setItem(journeys, JSON.stringify(local));
+    await cloud.retryPending();
+    const next = { Test: { visits: [{ id: 'one', treatment: true }] } };
+    const save = (expected, value) => cloud.commitTreatment(plans, [], [['Test', 'plan']], [{ key: journeys, expected, value }]);
+    await assert.rejects(save(local, next), /Visit sync could not be completed/);
+    assert.equal(window.localStorage.getItem(plans), null);
+    assert.equal(cloud.syncStatus().failed, true);
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+      calls.push({ url, body: JSON.parse(options.body) });
+      return url.endsWith(encodeURIComponent(journeys)) ? Response.json({ value: merged }) : new Response(null, { status: 204 });
+    };
+    await assert.rejects(save(local, next), error => error.conflict === true);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(journeys)), merged);
+    await save(merged, { ...merged, ...next });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].body.linked[0].expected, merged);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(journeys)), { ...merged, ...next });
+    assert.equal(cloud.syncStatus().count, 0);
+  } finally {
+    globalThis.fetch = previousFetch;
+    delete globalThis.window;
+    await server.close();
+  }
+});

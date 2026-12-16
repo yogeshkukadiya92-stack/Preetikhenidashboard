@@ -4,7 +4,7 @@ import { buildTreatmentData } from '../data/treatmentSections.js';
 import { commitTreatment, commitVisitPayment } from '../data/cloudStore.js';
 import { installmentPayment } from '../data/installmentPayment.js';
 import Installments from '../components/Installments.jsx';
-import { collectReports, combineInvestigation, INVESTIGATION_REPORTS } from '../data/investigationReports.js';
+import { collectReports, combineInvestigation, investigationRangeStatus, INVESTIGATION_REPORTS } from '../data/investigationReports.js';
 import { sortMeals } from '../data/sortMeals.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -890,6 +890,9 @@ const reportSavedMessage = (date) => `Saved for ${reportDateFormatter.format(new
 
 function InvestigationInput({ reports, date, draft, onDateChange, onDraftChange, onSave }) {
   const [savedDate, setSavedDate] = useState('');
+  const rangeKey = 'investigation-reference-ranges-v1';
+  const [ranges, setRanges] = useStoredState(rangeKey, () => loadValue(rangeKey, {}) ?? {});
+  const updateRange = (name, field, value) => setRanges({ ...ranges, [name]: { ...ranges[name], [field]: value } });
   const results = draft ?? reports.get(date) ?? {};
   const canSave = date && draft && (reports.has(date) || INVESTIGATION_REPORTS.some((name) => results[name]?.trim()));
 
@@ -910,16 +913,41 @@ function InvestigationInput({ reports, date, draft, onDateChange, onDraftChange,
         }}>Save report</button>
         <small role="status">{savedDate && reportSavedMessage(savedDate)}</small>
       </div>
-      {INVESTIGATION_REPORTS.map((name) => (
-        <label className="investigation-result-row" key={name}>
+      <details className="investigation-ranges">
+        <summary>Set parameter limits</summary>
+        <p className="field-help">Enter the reference limits and units from the lab report. Saved automatically in this browser and used for all patients here. Leave a limit blank to skip it.</p>
+        {INVESTIGATION_REPORTS.map((name) => (
+          <div className="investigation-range-row" key={name}>
+            <strong>{name}</strong>
+            {['min', 'max', 'unit'].map((field) => <label className="field-block" key={field}>
+              <span>{field === 'unit' ? 'Unit' : field === 'min' ? 'Min' : 'Max'}</span>
+              <input className="lead-input" type={field === 'unit' ? 'text' : 'number'} step="any"
+                aria-label={`${name} ${field}`} value={ranges[name]?.[field] ?? ''}
+                onChange={(event) => updateRange(name, field, event.target.value)} />
+            </label>)}
+            {investigationRangeStatus('', ranges[name]) === 'invalid' && <small className="investigation-range-error">Min must be less than or equal to Max.</small>}
+          </div>
+        ))}
+      </details>
+      {INVESTIGATION_REPORTS.map((name) => {
+        const range = ranges[name] ?? {};
+        const status = investigationRangeStatus(results[name], range);
+        return <label className={`investigation-result-row investigation-${status}`} key={name}>
           <span>{name}</span>
-          <input className="lead-input" type="text" inputMode="decimal" disabled={!date} value={results[name] ?? ''}
-            onChange={(event) => {
-              onDraftChange({ ...results, [name]: event.target.value });
-              setSavedDate('');
-            }} />
-        </label>
-      ))}
+          <div>
+            <input className="lead-input" type="text" inputMode="decimal" disabled={!date} value={results[name] ?? ''}
+              aria-label={name} aria-describedby={`investigation-status-${INVESTIGATION_REPORTS.indexOf(name)}`}
+              onChange={(event) => {
+                onDraftChange({ ...results, [name]: event.target.value });
+                setSavedDate('');
+              }} />
+            <small id={`investigation-status-${INVESTIGATION_REPORTS.indexOf(name)}`} className="investigation-status" aria-live="polite">
+              {status === 'high' ? '↑ High' : status === 'low' ? '↓ Low' : status === 'normal' ? 'Within limits' : status === 'invalid' ? 'Check parameter limits' : ''}
+              {status && status !== 'invalid' && ` · ${range.min !== '' && range.min != null ? range.min : '…'} – ${range.max !== '' && range.max != null ? range.max : '…'} ${range.unit ?? ''}`}
+            </small>
+          </div>
+        </label>;
+      })}
     </section>
   );
 }

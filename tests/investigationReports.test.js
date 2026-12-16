@@ -32,3 +32,18 @@ test('new dates start with only their own results and can be cleared', () => {
   assert.deepEqual(collectReports(cleared).get('2026-12-10'), {});
   assert.deepEqual(collectReports(cleared).get('2026-12-02'), { HB: '13.7' });
 });
+
+test('configured limits distinguish high, low, boundaries and missing results', async () => {
+  const { investigationRangeStatus: status } = await import('../src/data/investigationReports.js');
+  const range = { min: '2', max: '5' };
+  assert.equal(status('6', range), 'high');
+  assert.equal(status('1', range), 'low');
+  assert.equal(status('2', range), 'normal');
+  assert.equal(status('5', range), 'normal');
+  assert.equal(status('', range), '');
+  assert.equal(status('negative', range), '');
+  assert.equal(status('6', {}), '');
+  assert.equal(status('0', { min: '0' }), 'normal');
+  assert.equal(status('6', { max: '5' }), 'high');
+  assert.equal(status('1', { min: '5', max: '2' }), 'invalid');
+});

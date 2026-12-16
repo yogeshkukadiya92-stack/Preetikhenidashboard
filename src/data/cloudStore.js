@@ -337,11 +337,18 @@ async function trackSave(send) {
 }
 
 async function sendRows(endpoint, key, displayed, next, linked) {
-  // Adding a medicine to the catalog may still be syncing when Save is clicked.
-  if (linked) await Promise.allSettled([syncChains.get(key), ...linked.map(change => syncChains.get(change.key))]);
+  // Retry failed or restored journals too, rather than only waiting for an
+  // existing request. Never submit the linked transaction before these settle.
+  const keys = [key, ...(linked ?? []).map(change => change.key)];
+  await Promise.allSettled(keys.map(async target => {
+    await syncChains.get(target)?.catch(() => {});
+    if (shouldSync(target) && !cloudSyncPaused() && Object.hasOwn(readPending(), target)) {
+      await syncCloudValue(target);
+    }
+  }));
   const pending = readPending();
   if (linked?.some(change => !shouldSync(change.key) || Object.hasOwn(pending, change.key))) {
-    throw Error('Visit sync is pending. Keep this form open and try again in a moment.');
+    throw Error('Visit sync could not be completed. Check your connection and retry Save Treatment. Your form is still open.');
   }
   if (!shouldSync(key) || cloudSyncPaused() || Object.hasOwn(pending, key)) {
     throw new Error('Sync is pending. Keep this form open and try again after reconnecting.');
@@ -349,7 +356,10 @@ async function sendRows(endpoint, key, displayed, next, linked) {
   const raw = window.localStorage.getItem(key);
   const expected = JSON.parse(raw);
   const conflict = 'The list changed. Check the latest records before trying again.';
-  if (raw !== null && JSON.stringify(expected) !== JSON.stringify(displayed)) throw new Error(conflict);
+  if ((raw !== null && JSON.stringify(expected) !== JSON.stringify(displayed))
+    || linked?.some(change => JSON.stringify(JSON.parse(window.localStorage.getItem(change.key))) !== JSON.stringify(change.expected))) {
+    throw Object.assign(new Error(conflict), { conflict: true });
+  }
   try {
     await request(endpoint + encodeURIComponent(key), {
       method: 'PUT',

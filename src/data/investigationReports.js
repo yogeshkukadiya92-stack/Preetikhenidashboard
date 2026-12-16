@@ -50,3 +50,17 @@ export function collectReports(sections) {
   }
   return reports;
 }
+
+// Bounds are user supplied; no clinical reference ranges are assumed.
+export function investigationRangeStatus(value, range = {}) {
+  const numeric = (input) => typeof input === 'string' || typeof input === 'number'
+    ? (String(input).trim() !== '' && Number.isFinite(Number(input)) ? Number(input) : null) : null;
+  const min = numeric(range.min);
+  const max = numeric(range.max);
+  if (min !== null && max !== null && min > max) return 'invalid';
+  const result = numeric(value);
+  if (result === null || (min === null && max === null)) return '';
+  if (max !== null && result > max) return 'high';
+  if (min !== null && result < min) return 'low';
+  return 'normal';
+}

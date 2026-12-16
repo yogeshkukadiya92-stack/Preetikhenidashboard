@@ -6618,3 +6618,14 @@ textarea.lead-input,
   font-size: 14px;
 }
 .sync-notice .pill { flex: none; background: white; color: #183f38; }
+
+.investigation-ranges { margin: 12px 0; }
+.investigation-ranges summary { cursor: pointer; font-weight: 600; }
+.investigation-range-row { display: grid; grid-template-columns: minmax(90px, 1fr) repeat(3, minmax(0, 1fr)); gap: 10px; align-items: center; margin: 12px 0; }
+.investigation-range-error { grid-column: 1 / -1; color: #a62a2a; }
+.investigation-status { display: block; margin-top: 4px; }
+.investigation-high .lead-input { border-color: #b42318; background: #fff1f0; color: #922018; font-weight: 700; }
+.investigation-high .investigation-status { color: #922018; font-weight: 600; }
+.investigation-low .lead-input { border-color: #ab6500; background: #fff8e6; color: #855000; font-weight: 700; }
+.investigation-low .investigation-status { color: #855000; font-weight: 600; }
+@media (max-width: 520px) { .investigation-range-row { grid-template-columns: repeat(3, minmax(0, 1fr)); } .investigation-range-row > strong { grid-column: 1 / -1; } }
