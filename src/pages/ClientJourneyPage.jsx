@@ -1333,19 +1333,17 @@ export function ClientJourneyPage() {
     const classify = receptionToday(appointments, journeys, todayKey, normalizePersonName);
     return new Map(clientRecords.map(row => [row, classify(clientName(row), clientVisitDate(row))]));
   }, [appointments, journeys, todayKey, clientRecords]);
-  const todayAppointmentCount = clientRecords.filter(row => todayEntries.get(row) === 'booked').length;
-  const otherTodayCount = clientRecords.filter(row => todayEntries.get(row)).length - todayAppointmentCount;
-  const visibleClients = useMemo(() => clientRecords
+  const bookedToday = useMemo(
+    () => clientRecords.filter(row => todayEntries.get(row) === 'booked'),
+    [clientRecords, todayEntries]
+  );
+  const receptionClients = todayAppointmentsOnly ? bookedToday : clientRecords;
+  const visibleClients = useMemo(() => receptionClients
     .filter((row) => {
-      if (todayAppointmentsOnly && !todayEntries.get(row)) return false;
       const haystack = [clientId(row), clientName(row), clientMobile(row)].join(' ').toLowerCase();
       return haystack.includes(search.toLowerCase());
     })
     .sort((left, right) => {
-      if (todayAppointmentsOnly) {
-        const order = Number(todayEntries.get(right) === 'booked') - Number(todayEntries.get(left) === 'booked');
-        if (order) return order;
-      }
       const leftMeta = clientVisitMeta.get(normalizePersonName(clientName(left)));
       const rightMeta = clientVisitMeta.get(normalizePersonName(clientName(right)));
       const groupDifference = (leftMeta?.group ?? 3) - (rightMeta?.group ?? 3);
@@ -1356,7 +1354,7 @@ export function ClientJourneyPage() {
       // Today's and past work is latest-first; future work is earliest-first.
       const timeDifference = leftMeta?.group === 2 ? leftValue - rightValue : rightValue - leftValue;
       return timeDifference || clientName(left).localeCompare(clientName(right));
-    }), [clientRecords, clientVisitMeta, search, todayAppointmentsOnly, todayEntries]);
+    }), [receptionClients, clientVisitMeta, search]);
   const patientJourneyRecord = normalizeJourneyRecord(journeys[selectedClient]);
   const savedJourneyVisits = patientJourneyRecord.visits;
   const selectedPatientKey = normalizePersonName(selectedClient);
@@ -2917,12 +2915,9 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                 All Patients
               </button>
               <button className={`filter-pill ${todayAppointmentsOnly ? 'active' : ''}`} type="button" aria-pressed={todayAppointmentsOnly} onClick={() => { setTodayAppointmentsOnly(true); setSearch(''); }}>
-                Today's Appointments ({todayAppointmentCount})
+                Today's Appointments ({todayAppointmentsOnly ? visibleClients.length : bookedToday.length})
               </button>
             </div>
-            {todayAppointmentsOnly && otherTodayCount > 0 && (
-              <small className="field-help">Also showing {otherTodayCount} visits or registrations without a booking today, below the appointments.</small>
-            )}
             <div className="returning-patient-action">
               <div>
                 <strong>Returning patient?</strong>
