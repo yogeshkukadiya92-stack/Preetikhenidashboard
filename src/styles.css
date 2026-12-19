@@ -6629,3 +6629,6 @@ textarea.lead-input,
 .investigation-low .lead-input { border-color: #ab6500; background: #fff8e6; color: #855000; font-weight: 700; }
 .investigation-low .investigation-status { color: #855000; font-weight: 600; }
 @media (max-width: 520px) { .investigation-range-row { grid-template-columns: repeat(3, minmax(0, 1fr)); } .investigation-range-row > strong { grid-column: 1 / -1; } }
+.investigation-prior, .investigation-rise { display: block; color: #475569; font-weight: 400; }
+.investigation-rise { background: #e5f1ff; color: #164e93; font-weight: 700; border-radius: 5px; padding: 4px 6px; }
+.investigation-result-row > span, .investigation-range-row > strong { overflow-wrap: anywhere; }

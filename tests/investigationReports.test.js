@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { collectReports, combineInvestigation } from '../src/data/investigationReports.js';
+import { collectReports, combineInvestigation, previousResult, reportParameters } from '../src/data/investigationReports.js';
 
 test('saving a date replaces its results and preserves other dates and legacy notes', () => {
   const original = [
@@ -46,4 +46,21 @@ test('configured limits distinguish high, low, boundaries and missing results', 
   assert.equal(status('0', { min: '0' }), 'normal');
   assert.equal(status('6', { max: '5' }), 'high');
   assert.equal(status('1', { min: '5', max: '2' }), 'invalid');
+});
+
+test('custom parameters survive saving and compare only with earlier dated values', () => {
+  const name = 'Extra · Test A';
+  const sections = combineInvestigation([{ investigation: 'Note' }], [], {
+    date: '2026-12-01', results: { [name]: '4.9' },
+  });
+  const reports = collectReports(sections);
+  assert.ok(reportParameters(...reports.values()).includes(name));
+  reports.set('2026-12-02', { HB: '12' });
+  reports.set('2026-12-03', { [name]: '20' });
+  assert.deepEqual(previousResult(reports, '2026-12-03', name, '10'), {
+    date: '2026-12-01', value: '4.9', increased: true,
+  });
+  assert.equal(previousResult(reports, '2026-12-03', name, '4.90').increased, false);
+  assert.equal(previousResult(reports, '2026-12-03', name, '<5'), null);
+  assert.equal(previousResult(reports, '2026-12-01', name, '10'), null);
 });

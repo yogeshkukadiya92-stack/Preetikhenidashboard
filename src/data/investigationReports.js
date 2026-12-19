@@ -1,5 +1,7 @@
 export const INVESTIGATION_REPORTS = ['TRI/HDL', 'HB', 'Uric acid', 'SGPT', 'HbA1c', 'TSH', 'Vitamin B12', 'Vitamin D3'];
 
+const isExtraParameter = name => /^Extra · [^:\r\n]{1,60}$/.test(name);
+
 export function splitInvestigation(value = '') {
   const reports = new Map();
   const notes = [];
@@ -11,7 +13,7 @@ export function splitInvestigation(value = '') {
       const separator = line.indexOf(':');
       return [line.slice(0, separator), line.slice(separator + 1).trim()];
     });
-    if (!date || !entries.every(([name]) => INVESTIGATION_REPORTS.includes(name))) {
+    if (!date || !entries.every(([name]) => INVESTIGATION_REPORTS.includes(name) || isExtraParameter(name))) {
       notes.push(block);
       continue;
     }
@@ -30,7 +32,7 @@ export function combineInvestigation(sections, savedSections, datedReport) {
 
   const blocks = [...reports].sort(([first], [second]) => first.localeCompare(second)).map(([date, results]) => {
     const [year, month, day] = date.split('-');
-    return [`Date: ${day}/${month}/${year}`, ...INVESTIGATION_REPORTS
+    return [`Date: ${day}/${month}/${year}`, ...reportParameters(results)
       .filter((name) => results[name]?.trim())
       .map((name) => `${name}: ${results[name].trim()}`)].join('\n');
   });
@@ -63,4 +65,19 @@ export function investigationRangeStatus(value, range = {}) {
   if (max !== null && result > max) return 'high';
   if (min !== null && result < min) return 'low';
   return 'normal';
+}
+
+export function reportParameters(...records) {
+  return [...new Set([...INVESTIGATION_REPORTS, ...records.flatMap(Object.keys)
+    .filter(isExtraParameter)])];
+}
+
+export function previousResult(reports, date, name, current) {
+  const decimal = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+  if (!decimal.test(String(current).trim())) return null;
+  const previous = [...reports.keys()].filter(key => key < date && reports.get(key)[name]?.trim()).sort().at(-1);
+  if (!previous) return null;
+  const value = reports.get(previous)[name].trim();
+  if (!decimal.test(value)) return null;
+  return { date: previous, value, increased: Number(current) > Number(value) };
 }

@@ -114,7 +114,7 @@ async function request(path, options = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-async function performCloudSync(key, token) {
+async function performCloudSync(key, token, background) {
   if (!shouldSync(key) || readPending()[key] !== token) return;
   const storage = window.localStorage;
   const name = journalPrefix + key;
@@ -129,7 +129,7 @@ async function performCloudSync(key, token) {
   const base = journal ? decode(JSON.parse(journal).base) : undefined;
   const body = JSON.stringify({ value, base: value && typeof value === 'object' ? base : undefined });
   const result = await request('/api/app-state/' + encodeURIComponent(key), {
-    method: 'PUT', body, keepalive: new Blob([body]).size < 48000,
+    method: 'PUT', body, keepalive: background && new Blob([body]).size < 48000,
   });
   if (!shouldSync(key)) return;
   const latest = storage.getItem(name);
@@ -156,13 +156,13 @@ async function performCloudSync(key, token) {
   failures.delete(key);
 }
 
-function syncCloudValue(key) {
+function syncCloudValue(key, background = true) {
   if (!shouldSync(key)) return Promise.resolve();
   const previous = syncChains.get(key) ?? Promise.resolve();
   const next = previous.catch(() => {}).then(async () => {
     const run = async () => {
       const token = readPending()[key];
-      if (token != null) await performCloudSync(key, token);
+      if (token != null) await performCloudSync(key, token, background);
     };
     if (globalThis.navigator?.locks) await navigator.locks.request(journalPrefix + key, run);
     else await run();
@@ -178,7 +178,7 @@ function syncCloudValue(key) {
 }
 
 export function retryPending() {
-  return Promise.allSettled(Object.keys(readPending()).filter(key => shouldSync(key) && !syncChains.has(key)).map(syncCloudValue));
+  return Promise.allSettled(Object.keys(readPending()).filter(key => shouldSync(key) && !syncChains.has(key)).map(key => syncCloudValue(key)));
 }
 
 let refreshNumber = 0;
@@ -342,16 +342,29 @@ async function sendRows(endpoint, key, displayed, next, linked) {
   const keys = [key, ...(linked ?? []).map(change => change.key)];
   await Promise.allSettled(keys.map(async target => {
     await syncChains.get(target)?.catch(() => {});
-    if (shouldSync(target) && !cloudSyncPaused() && Object.hasOwn(readPending(), target)) {
-      await syncCloudValue(target);
+    // Foreground requests do not share the browser's small keepalive quota.
+    // Retry only the prerequisite sync, never an unconfirmed transaction.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!shouldSync(target) || cloudSyncPaused() || !Object.hasOwn(readPending(), target)) return;
+      try {
+        await syncCloudValue(target, false);
+      } catch (error) {
+        if (attempt || (error.status && ![408, 429, 502, 503, 504].includes(error.status))) throw error;
+        await new Promise(resolve => window.setTimeout(resolve, 600));
+      }
     }
   }));
   const pending = readPending();
-  if (linked?.some(change => !shouldSync(change.key) || Object.hasOwn(pending, change.key))) {
-    throw Error('Visit sync could not be completed. Check your connection and retry Save Treatment. Your form is still open.');
+  if (keys.some(target => !shouldSync(target))) {
+    throw Error('Save blocked. Check your sign-in and branch access before retrying.');
   }
-  if (!shouldSync(key) || cloudSyncPaused() || Object.hasOwn(pending, key)) {
-    throw new Error('Sync is pending. Keep this form open and try again after reconnecting.');
+  const blocked = keys.filter(target => Object.hasOwn(pending, target));
+  const statuses = blocked.map(target => failures.get(target));
+  if (statuses.includes(409)) throw Error('Another edit conflicts with pending changes. Keep this form open and ask the team to review the conflicting records.');
+  if (statuses.includes(403)) throw Error('The server denied access. Check your branch permissions before retrying.');
+  if (blocked.length || cloudSyncPaused()) {
+    const status = statuses.find(Boolean);
+    throw Error('Visit sync could not be completed' + (status ? ' (HTTP ' + status + ')' : '') + '. Keep this form open and retry saving after reconnecting.');
   }
   const raw = window.localStorage.getItem(key);
   const expected = JSON.parse(raw);

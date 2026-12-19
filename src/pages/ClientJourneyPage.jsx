@@ -4,7 +4,7 @@ import { buildTreatmentData } from '../data/treatmentSections.js';
 import { commitTreatment, commitVisitPayment } from '../data/cloudStore.js';
 import { installmentPayment } from '../data/installmentPayment.js';
 import Installments from '../components/Installments.jsx';
-import { collectReports, combineInvestigation, investigationRangeStatus, INVESTIGATION_REPORTS } from '../data/investigationReports.js';
+import { collectReports, combineInvestigation, investigationRangeStatus, reportParameters, previousResult } from '../data/investigationReports.js';
 import { sortMeals } from '../data/sortMeals.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -882,7 +882,6 @@ function SearchablePresetInput({ label, value, options, onChange, onSelect, onCo
   );
 }
 
-const DEFAULT_INVESTIGATION_REPORT_DATE = '2026-12-02';
 const reportDateFormatter = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
 });
@@ -894,7 +893,12 @@ function InvestigationInput({ reports, date, draft, onDateChange, onDraftChange,
   const [ranges, setRanges] = useStoredState(rangeKey, () => loadValue(rangeKey, {}) ?? {});
   const updateRange = (name, field, value) => setRanges({ ...ranges, [name]: { ...ranges[name], [field]: value } });
   const results = draft ?? reports.get(date) ?? {};
-  const canSave = date && draft && (reports.has(date) || INVESTIGATION_REPORTS.some((name) => results[name]?.trim()));
+  const [newName, setNewName] = useState('');
+  const names = reportParameters(ranges, ...reports.values(), results);
+  const labelFor = name => name.replace(/^Extra · /, '');
+  const validName = /^[^:\r\n]{1,60}$/.test(newName.trim())
+    && !names.some(name => labelFor(name).toLowerCase() === newName.trim().toLowerCase());
+  const canSave = date && draft && (reports.has(date) || names.some((name) => results[name]?.trim()));
 
   return (
     <section className="service-section-box field-block full-field" aria-label="Investigation">
@@ -914,36 +918,50 @@ function InvestigationInput({ reports, date, draft, onDateChange, onDraftChange,
         <small role="status">{savedDate && reportSavedMessage(savedDate)}</small>
       </div>
       <details className="investigation-ranges">
-        <summary>Set parameter limits</summary>
+        <summary>Set parameter limits / Add parameter</summary>
+        <div className="quick-preset-row">
+          <input className="lead-input" aria-label="New parameter name" placeholder="New test name" maxLength={60}
+            value={newName} onChange={event => setNewName(event.target.value)} />
+          <button className="pill" type="button" disabled={!validName} onClick={() => {
+            updateRange('Extra · ' + newName.trim(), 'unit', '');
+            setNewName('');
+          }}>+ Add parameter</button>
+          {newName && !validName && <small>Use a unique name without a colon.</small>}
+        </div>
         <p className="field-help">Enter the reference limits and units from the lab report. Saved automatically in this browser and used for all patients here. Leave a limit blank to skip it.</p>
-        {INVESTIGATION_REPORTS.map((name) => (
+        {names.map((name) => (
           <div className="investigation-range-row" key={name}>
-            <strong>{name}</strong>
+            <strong>{labelFor(name)}</strong>
             {['min', 'max', 'unit'].map((field) => <label className="field-block" key={field}>
               <span>{field === 'unit' ? 'Unit' : field === 'min' ? 'Min' : 'Max'}</span>
               <input className="lead-input" type={field === 'unit' ? 'text' : 'number'} step="any"
-                aria-label={`${name} ${field}`} value={ranges[name]?.[field] ?? ''}
+                aria-label={`${labelFor(name)} ${field}`} value={ranges[name]?.[field] ?? ''}
                 onChange={(event) => updateRange(name, field, event.target.value)} />
             </label>)}
             {investigationRangeStatus('', ranges[name]) === 'invalid' && <small className="investigation-range-error">Min must be less than or equal to Max.</small>}
           </div>
         ))}
       </details>
-      {INVESTIGATION_REPORTS.map((name) => {
+      <small className="field-help">↑ Increased compares with the previous result. Check that units match. High and Low use the limits set above.</small>
+      {names.map((name) => {
+        const prior = previousResult(reports, date, name, results[name]);
         const range = ranges[name] ?? {};
         const status = investigationRangeStatus(results[name], range);
         return <label className={`investigation-result-row investigation-${status}`} key={name}>
-          <span>{name}</span>
+          <span>{labelFor(name)}</span>
           <div>
             <input className="lead-input" type="text" inputMode="decimal" disabled={!date} value={results[name] ?? ''}
-              aria-label={name} aria-describedby={`investigation-status-${INVESTIGATION_REPORTS.indexOf(name)}`}
+              aria-label={labelFor(name)} aria-describedby={`investigation-status-${names.indexOf(name)}`}
               onChange={(event) => {
                 onDraftChange({ ...results, [name]: event.target.value });
                 setSavedDate('');
               }} />
-            <small id={`investigation-status-${INVESTIGATION_REPORTS.indexOf(name)}`} className="investigation-status" aria-live="polite">
+            <small id={`investigation-status-${names.indexOf(name)}`} className="investigation-status" aria-live="polite">
               {status === 'high' ? '↑ High' : status === 'low' ? '↓ Low' : status === 'normal' ? 'Within limits' : status === 'invalid' ? 'Check parameter limits' : ''}
               {status && status !== 'invalid' && ` · ${range.min !== '' && range.min != null ? range.min : '…'} – ${range.max !== '' && range.max != null ? range.max : '…'} ${range.unit ?? ''}`}
+              {prior && <span className={prior.increased ? 'investigation-rise' : 'investigation-prior'}>
+                {prior.increased && '↑ Increased · '}Previous {prior.value} ({formatResponseDate(prior.date)})
+              </span>}
             </small>
           </div>
         </label>;
@@ -1098,7 +1116,7 @@ export function ClientJourneyPage() {
   const [todayKey, setTodayKey] = useState(() => localDateKey());
   const [consultationOpen, setConsultationOpen] = useState(false);
   const [consultationSaveError, setConsultationSaveError] = useState('');
-  const [reportDate, setReportDate] = useState(DEFAULT_INVESTIGATION_REPORT_DATE);
+  const [reportDate, setReportDate] = useState(() => localDateKey());
   const [reportDraft, setReportDraft] = useState(null);
   const [completedReport, setCompletedReport] = useState(null);
   const [consultation, setConsultation] = useState({ complaint: '', diagnosis: '', investigation: '', notes: '', doctorNotes: '', vitals: '' });
@@ -1653,7 +1671,7 @@ export function ClientJourneyPage() {
         status: complete ? 'Completed' : (isCurrent ? 'In Progress' : 'Pending'),
         statusTone: complete ? 'complete' : (isCurrent ? 'current' : 'pending'),
         summary,
-        tags: complete && data?.date ? [formatResponseDate(data.date), data.time || ''].filter(Boolean) : [],
+        tags: [],
         buttonText: complete ? 'Update Follow-up' : 'Schedule Follow-up',
         onClick: () => runStage('followup'),
       };
@@ -1795,12 +1813,12 @@ export function ClientJourneyPage() {
     journey.consultationData ?? previousConsultationVisit?.consultationData,
   ));
   const pendingReport = reportDate && reportDraft && (
-    investigationReports.has(reportDate) || INVESTIGATION_REPORTS.some((name) => reportDraft[name]?.trim())
+    investigationReports.has(reportDate) || reportParameters(reportDraft).some((name) => reportDraft[name]?.trim())
   ) ? { date: reportDate, results: reportDraft } : null;
 
   const openConsultation = () => {
     setCompletedReport(null);
-    setReportDate([...investigationReports.keys()].sort().at(-1) ?? DEFAULT_INVESTIGATION_REPORT_DATE);
+    setReportDate([...investigationReports.keys()].sort().at(-1) ?? localDateKey());
     setReportDraft(null);
     const savedConsultation = journey.consultationData ?? previousConsultationVisit?.consultationData;
     const initialSections = consultationSectionsFromData(savedConsultation);
@@ -2857,8 +2875,10 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
       && appointment[3] === previous.time
     ));
     const row = [selectedClient, clientMobile(selectedClientRecord), followupForm.date, followupForm.time, 'Follow-up', followupForm.status];
-    window.localStorage.setItem(appointmentsKey, JSON.stringify([row, ...withoutPreviousFollowup]));
-    setAppointments(normalizeAppointments([row, ...withoutPreviousFollowup]));
+    const bookingId = appointmentVisitId(row);
+    const nextAppointments = [row, ...withoutPreviousFollowup.filter((existing) => appointmentVisitId(existing) !== bookingId)];
+    window.localStorage.setItem(appointmentsKey, JSON.stringify(nextAppointments));
+    setAppointments(normalizeAppointments(nextAppointments));
     updateJourney({ followup: true, followupData: followupForm, followupAt: new Date().toISOString() });
     setStageModal('');
   };
@@ -3767,7 +3787,7 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
             <div className="modal-head">
               <div>
                 <h2>Doctor Consultation</h2>
-                <p>For patient: {selectedClient}</p>
+                <p>For patient: {selectedClient} · Consultation date: <strong>{formatResponseDate(journey.visitDate || todayKey)}</strong></p>
               </div>
               <button className="icon-btn" type="button" onClick={() => setConsultationOpen(false)} aria-label="Close modal">x</button>
             </div>

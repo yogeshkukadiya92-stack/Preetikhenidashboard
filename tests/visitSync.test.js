@@ -140,12 +140,21 @@ test('treatment save retries a failed visit journal and rechecks merged snapshot
     await assert.rejects(save(local, next), /Visit sync could not be completed/);
     assert.equal(window.localStorage.getItem(plans), null);
     assert.equal(cloud.syncStatus().failed, true);
+    globalThis.fetch = async () => new Response(null, { status: 409 });
+    await assert.rejects(save(local, next), /Another edit conflicts/);
+    assert.equal(window.localStorage.getItem(plans), null);
     const calls = [];
+    let attempts = 0;
     globalThis.fetch = async (url, options) => {
+      if (url.endsWith(encodeURIComponent(journeys))) {
+        assert.equal(options.keepalive, false);
+        if (++attempts === 1) return new Response(null, { status: 503 });
+      }
       calls.push({ url, body: JSON.parse(options.body) });
       return url.endsWith(encodeURIComponent(journeys)) ? Response.json({ value: merged }) : new Response(null, { status: 204 });
     };
     await assert.rejects(save(local, next), error => error.conflict === true);
+    assert.equal(attempts, 2);
     assert.equal(calls.length, 1);
     assert.deepEqual(JSON.parse(window.localStorage.getItem(journeys)), merged);
     await save(merged, { ...merged, ...next });
