@@ -44,3 +44,32 @@ export function removeAppointmentFromJourneys(journeys, row) {
   }
   return next;
 }
+
+// Only use recorded dates here. The journey editor defaults undated visits to today.
+export function receptionToday(appointments, journeys, today, normalizeName) {
+  const booked = new Set();
+  const cancelled = new Set();
+  const visits = new Set();
+  const isToday = date => String(date ?? '').slice(0, 10) === today;
+  function remember(name, date, status) {
+    const key = normalizeName(name);
+    if (!key || !isToday(date)) return;
+    const target = ['cancelled', 'canceled'].includes(clean(status)) ? cancelled : booked;
+    target.add(key);
+  }
+  for (const [name, , date, , , status] of appointments) remember(name, date, status);
+  for (const [name, record] of Object.entries(journeys)) {
+    for (const visit of Array.isArray(record?.visits) ? record.visits : [record]) {
+      const data = visit?.appointmentData;
+      if (data) remember(name, data.date || visit.visitDate, data.status);
+      else if (isToday(visit?.visitDate)) visits.add(normalizeName(name));
+    }
+  }
+  return (name, registrationDate) => {
+    const key = normalizeName(name);
+    if (booked.has(key)) return 'booked';
+    if (cancelled.has(key)) return '';
+    if (visits.has(key)) return 'visit';
+    return isToday(registrationDate) ? 'registration' : '';
+  };
+}

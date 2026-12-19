@@ -15,7 +15,7 @@ import { useBranch } from '../context/BranchContext.jsx';
 import { loadAllLocalResponses, loadForms } from '../data/formStore.js';
 import { services as defaultServiceNames } from '../data/appConfig.js';
 import { loadServiceCatalog, serviceNames } from '../data/serviceCatalog.js';
-import { appointmentVisitId, matchesAppointmentSlot, removeAppointmentFromJourneys } from '../data/appointmentJourney.js';
+import { receptionToday, appointmentVisitId, matchesAppointmentSlot, removeAppointmentFromJourneys } from '../data/appointmentJourney.js';
 import momsPathshalaLogo from '../assets/print/moms-pathshala.jpg';
 import shreeAyurvedLogo from '../assets/print/shree-ayurved.png';
 
@@ -1202,9 +1202,10 @@ export function ClientJourneyPage() {
 
   useEffect(() => {
     const refresh = () => setClients(loadValue(clientsKey, []));
+    window.addEventListener('moms-pathshala:cloud-hydrated', refresh);
     window.addEventListener('focus', refresh);
     window.addEventListener('storage', refresh);
-    return () => { window.removeEventListener('focus', refresh); window.removeEventListener('storage', refresh); };
+    return () => { window.removeEventListener('moms-pathshala:cloud-hydrated', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('storage', refresh); };
   }, [clientsKey]);
 
   useEffect(() => {
@@ -1328,30 +1329,23 @@ export function ClientJourneyPage() {
     });
     return byName;
   }, [appointments, clientRecords, journeys, todayKey]);
-  const todayAppointmentPatients = useMemo(() => {
-    const names = new Set();
-    const remember = (name, date, status) => {
-      if (String(date ?? '').slice(0, 10) !== todayKey || String(status ?? '').trim().toLowerCase() === 'cancelled') return;
-      const key = normalizePersonName(name);
-      if (key) names.add(key);
-    };
-    appointments.forEach((row) => remember(row[0], row[2], row[5]));
-    Object.entries(journeys).forEach(([name, record]) => {
-      normalizeJourneyRecord(record).visits.forEach((visit) => {
-        const data = visit.appointmentData;
-        if (data) remember(name, data.date ?? visit.visitDate, data.status);
-      });
-    });
-    return names;
-  }, [appointments, journeys, todayKey]);
-  const todayAppointmentCount = clientRecords.filter((row) => todayAppointmentPatients.has(normalizePersonName(clientName(row)))).length;
+  const todayEntries = useMemo(() => {
+    const classify = receptionToday(appointments, journeys, todayKey, normalizePersonName);
+    return new Map(clientRecords.map(row => [row, classify(clientName(row), clientVisitDate(row))]));
+  }, [appointments, journeys, todayKey, clientRecords]);
+  const todayAppointmentCount = clientRecords.filter(row => todayEntries.get(row) === 'booked').length;
+  const otherTodayCount = clientRecords.filter(row => todayEntries.get(row)).length - todayAppointmentCount;
   const visibleClients = useMemo(() => clientRecords
     .filter((row) => {
-      if (todayAppointmentsOnly && !todayAppointmentPatients.has(normalizePersonName(clientName(row)))) return false;
+      if (todayAppointmentsOnly && !todayEntries.get(row)) return false;
       const haystack = [clientId(row), clientName(row), clientMobile(row)].join(' ').toLowerCase();
       return haystack.includes(search.toLowerCase());
     })
     .sort((left, right) => {
+      if (todayAppointmentsOnly) {
+        const order = Number(todayEntries.get(right) === 'booked') - Number(todayEntries.get(left) === 'booked');
+        if (order) return order;
+      }
       const leftMeta = clientVisitMeta.get(normalizePersonName(clientName(left)));
       const rightMeta = clientVisitMeta.get(normalizePersonName(clientName(right)));
       const groupDifference = (leftMeta?.group ?? 3) - (rightMeta?.group ?? 3);
@@ -1362,7 +1356,7 @@ export function ClientJourneyPage() {
       // Today's and past work is latest-first; future work is earliest-first.
       const timeDifference = leftMeta?.group === 2 ? leftValue - rightValue : rightValue - leftValue;
       return timeDifference || clientName(left).localeCompare(clientName(right));
-    }), [clientRecords, clientVisitMeta, search, todayAppointmentsOnly, todayAppointmentPatients]);
+    }), [clientRecords, clientVisitMeta, search, todayAppointmentsOnly, todayEntries]);
   const patientJourneyRecord = normalizeJourneyRecord(journeys[selectedClient]);
   const savedJourneyVisits = patientJourneyRecord.visits;
   const selectedPatientKey = normalizePersonName(selectedClient);
@@ -2926,6 +2920,9 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                 Today's Appointments ({todayAppointmentCount})
               </button>
             </div>
+            {todayAppointmentsOnly && otherTodayCount > 0 && (
+              <small className="field-help">Also showing {otherTodayCount} visits or registrations without a booking today, below the appointments.</small>
+            )}
             <div className="returning-patient-action">
               <div>
                 <strong>Returning patient?</strong>
@@ -2975,6 +2972,8 @@ ${plan.instructions || 'Follow warm hydration and healthy sleep habits.'}
                         {id && <span className="journey-client-id">#{id.replace(/^#/, '')}</span>}
                         <span className="journey-client-phone">📞 {phone || 'No mobile saved'}</span>
                       </div>
+                      {todayEntries.get(row) === 'visit' && <strong>Visit today · No booking today</strong>}
+                      {todayEntries.get(row) === 'registration' && <strong>Registered today · No booking today</strong>}
                       <div className="journey-client-footer">
                         <span className={`journey-status-pill ${journeys[name] ? 'in-progress' : 'ready'}`}>
                           {journeys[name] ? '● In progress' : '○ Ready'}

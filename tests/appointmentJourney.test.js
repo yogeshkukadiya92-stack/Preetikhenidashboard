@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appointmentVisitId, matchesAppointmentSlot, removeAppointmentFromJourneys } from '../src/data/appointmentJourney.js';
+import { receptionToday, appointmentVisitId, matchesAppointmentSlot, removeAppointmentFromJourneys } from '../src/data/appointmentJourney.js';
 
 const row = ['Patient', '1234567890', '2026-10-08', '11:00', 'Follow-up', 'Offline', 'Pending'];
 const data = { mobile: row[1], date: row[2], time: row[3], type: row[4] };
@@ -40,4 +40,24 @@ test('handles legacy records, normalized names and deletion of the last visit', 
   assert.deepEqual(removeAppointmentFromJourneys({ ' patient ': { appointmentData: data } }, row), { ' patient ': {} });
   const result = removeAppointmentFromJourneys({ Patient: { visits: [{ id: 'last', appointmentData: data }], activeVisitId: 'last' } }, row);
   assert.deepEqual(result.Patient, { visits: [], activeVisitId: '' });
+});
+
+test('today shows dated walk-ins and registrations separately from bookings', () => {
+  const today = '2026-12-19';
+  const classify = receptionToday([
+    ['Booked', '', today, '10:00', '', 'Confirmed'],
+    ['Cancelled', '', today, '11:00', '', 'Cancelled'],
+  ], {
+    Walk: { visits: [{ visitDate: today }] },
+    Legacy: { visitDate: today, appointmentData: { status: 'Pending' } },
+    Undated: { visits: [{}] },
+    Old: { visitDate: '2026-12-18' },
+  }, today, name => name.trim().toLowerCase());
+  assert.equal(classify('Walk'), 'visit');
+  assert.equal(classify('New', today), 'registration');
+  assert.equal(classify(' booked ', today), 'booked');
+  assert.equal(classify('Legacy'), 'booked');
+  assert.equal(classify('Cancelled', today), '');
+  assert.equal(classify('Old'), '');
+  assert.equal(classify('Undated'), '');
 });
